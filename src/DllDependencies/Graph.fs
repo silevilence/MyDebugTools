@@ -18,7 +18,7 @@ type Link = { Source: int; Destination: int; Import: DependencyEdge }
 
 // Breadth-first columns keep direct dependencies beside the root. Each module
 // has one position even when several imports (or a cycle) lead to it.
-let project (analysis: DependencyAnalysis) =
+let project (view: DependencyView) =
     let nodes = ResizeArray<Node>()
     let links = ResizeArray<Link>()
     let positions = Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
@@ -31,11 +31,11 @@ let project (analysis: DependencyAnalysis) =
         heights[column] <- heights[column] + 1
         positions.Add(key, index)
         index
-    let root = analysis.Root
+    let root = view.Root
     queue.Enqueue(add root.Path (Path.GetFileName root.Path) (Labels.moduleLabel root) 0, root)
     while queue.Count > 0 do
         let source, m = queue.Dequeue()
-        for edge in m.Imports do
+        for edge in view.Imports m do
             let target = edge.Target
             let key = if isNull target then edge.Name + "|" + edge.Problem else target.Path
             let destination =

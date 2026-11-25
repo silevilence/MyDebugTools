@@ -88,12 +88,41 @@ function Check-DllDependencies {
     Check-ChoiceTree 'B'
     'PASS ordered paths and descendants in both views, export tab round trip'
 
-    Set-File "$dir\Contracts.dll"
+    $contractsPath = Join-Path $work.FullName 'Contracts.dll'
+    Copy-Item -LiteralPath "$dir\Contracts.dll" -Destination $contractsPath
+    Set-File $contractsPath
     $contract = "api-ms-win-core-synch-l1-2-0.dll · 普通导入 · API Set 宿主 kernelbase.dll · $([Environment]::GetFolderPath('System'))\kernelbase.dll · x64"
     [void](Wait-Element $contract $treeItem)
     Use-View '依赖图'
     [void](Wait-Element "导入 → $contract" $label)
     if (Find-Element 'Choice.dll' $button) { throw 'Graph retained previous file' }
+    $system = (Wait-Element '显示系统 DLL' ([Windows.Automation.ControlType]::CheckBox)).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($system.Current.ToggleState -ne 'On') { throw 'System dependencies should initially be visible' }
+    Invoke-Control 'kernelbase.dll'
+    $system.Toggle()
+    [void](Wait-Element 'api-ms-mydebugtools-missing-l1-1-0.dll · 未解析' $button)
+    if (Find-Element 'kernelbase.dll' $button) { throw 'Hidden system host still in graph' }
+    if ((Wait-Element '引用链与命中路径' $edit).GetCurrentPattern($value).Current.Value -ne $contractsPath) {
+        throw 'Selection still refers to the hidden system host'
+    }
+    Use-View '依赖树'
+    [void](Wait-Element "$contractsPath · x64" $treeItem)
+    if (Find-Element $contract $treeItem) { throw 'Hidden system branch still in tree' }
+    $x86Root = Join-Path ([Environment]::GetFolderPath('SystemX86')) 'kernel32.dll'
+    Set-File $x86Root
+    [void](Wait-Element "$x86Root · x86" $treeItem)
+    if ($system.Current.ToggleState -ne 'Off') { throw 'Switching files reset the system DLL filter' }
+    Set-File $contractsPath
+    [void](Wait-Element "$contractsPath · x64" $treeItem)
+    # The root cannot be reopened while switching back to the full result.
+    $locked = [IO.File]::Open($contractsPath, 'Open', 'Read', 'None')
+    try {
+        $system.Toggle()
+        [void](Wait-Element $contract $treeItem)
+    } finally { $locked.Dispose() }
+    Use-View '依赖图'
+    [void](Wait-Element "导入 → $contract" $label)
+    'PASS system DLL toggle updates tree, graph and selected chain while retaining unresolved imports'
     Open-Manager
     Invoke-Control '停用 DLL 依赖'
     Invoke-Control 'DLL 工作台' $menuItem

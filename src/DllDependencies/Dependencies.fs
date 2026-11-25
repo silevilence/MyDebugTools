@@ -16,10 +16,10 @@ open MyDebugTools.Contracts
 open MyDebugTools.DllDebugger
 
 module internal View =
-    let tree (subscriptions: Subscriptions.Group) (result: DependencyAnalysis) picked =
+    let tree (subscriptions: Subscriptions.Group) (result: DependencyView) picked =
         let rec populate (parent: TreeViewItem) ancestors (m: DependencyModule) =
             let branch = m :: ancestors
-            for edge in m.Imports do
+            for edge in result.Imports m do
                 let reference =
                     if branch |> List.exists (fun ancestor -> obj.ReferenceEquals(ancestor, edge.Target)) then DependencyReference.Cycle
                     elif edge.Reference = DependencyReference.Cycle then DependencyReference.Shared
@@ -28,7 +28,7 @@ module internal View =
                 let item = ExpandableTreeItem($"{edge.Name} · {status}", Tag = edge)
                 AutomationProperties.SetName(item, Labels.edgeLabelAs reference edge)
                 ToolTip.SetTip(item, Labels.edgeLabelAs reference edge)
-                if reference <> DependencyReference.Cycle && not (isNull edge.Target) && edge.Target.Imports.Count > 0 then
+                if reference <> DependencyReference.Cycle && not (isNull edge.Target) && (result.Imports edge.Target).Count > 0 then
                     // Populate a branch on its first expansion.
                     item.Items.Add(TreeViewItem()) |> ignore
                     item.PropertyChanged.Subscribe(fun change ->
@@ -89,6 +89,9 @@ module internal View =
         let mutable current = None
         let modes = ComboBox(ItemsSource = [| "依赖树"; "依赖图" |], SelectedIndex = 0)
         AutomationProperties.SetName(modes, "依赖视图")
+        let showSystem = CheckBox(Content = "显示系统 DLL", IsChecked = Nullable true)
+        ToolTip.SetTip(showSystem, "按实际命中路径显示或隐藏 Windows 系统目录中的依赖分支。")
+        let mutable analysis: DependencyAnalysis option = None
         let mutable views: Lazy<Control * (unit -> unit)> array = [||]
         let mutable key: (string * string * bool) option = None
         let diagnosis = DiagnosticPanel()
@@ -102,6 +105,51 @@ module internal View =
                 content.Content <- page
                 locate()
         modes.SelectionChanged.Subscribe(fun _ -> show()) |> tabSubscriptions.Add
+        let bindResult parsed =
+            resultSubscriptions.Clear()
+            let result = DependencyView(parsed, showSystem.IsChecked.GetValueOrDefault())
+            let chains = Collections.Generic.Dictionary<DependencyEdge, DependencyEdge list>(HashIdentity.Reference)
+            let paths = Collections.Generic.Dictionary<string * string * bool, DependencyEdge>()
+            let parents = Collections.Generic.Dictionary<DependencyEdge, string>(HashIdentity.Reference)
+            let seen = Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            let queue = Collections.Generic.Queue<DependencyModule * DependencyEdge list>()
+            queue.Enqueue(result.Root, [])
+            seen.Add(result.Root.Path) |> ignore
+            while queue.Count > 0 do
+                let parent, route = queue.Dequeue()
+                for edge in result.Imports parent do
+                    let next = edge :: route
+                    chains[edge] <- next
+                    parents[edge] <- parent.Path
+                    paths[(parent.Path, edge.Name, edge.Delayed)] <- edge
+                    if not (isNull edge.Target) && seen.Add(edge.Target.Path) then queue.Enqueue(edge.Target, next)
+            let mutable selected = key |> Option.bind (fun k -> match paths.TryGetValue k with true, e -> Some e | _ -> None)
+            let pick value =
+                selected <- value
+                match value with
+                | Some (e: DependencyEdge) when isNull e.Target ->
+                    diagnosis.Show("DLL 依赖", "解析导入", IO.Path.GetFileName(parents[e]) + " → " + e.Name, e.Problem)
+                | _ -> diagnosis.Clear()
+                key <- value |> Option.map (fun e -> parents[e], e.Name, e.Delayed)
+                chainBox.Text <- match value with
+                                 | None -> result.Root.Path
+                                 | Some e ->
+                                     let names = List.rev chains[e] |> List.map _.Name
+                                     String.concat " → " (IO.Path.GetFileName(result.Root.Path) :: names) + Environment.NewLine + Labels.edgeLabel e
+            let absent = chains.Keys |> Seq.filter (fun e -> isNull e.Target) |> Seq.toArray
+            missing.ItemsSource <- absent |> Array.map (fun e -> $"{IO.Path.GetFileName parents[e]} → {e.Name}")
+            missing.SelectedIndex <-
+                selected |> Option.bind (fun edge -> absent |> Array.tryFindIndex (fun e -> obj.ReferenceEquals(e, edge)))
+                         |> Option.defaultValue -1
+            missing.SelectionChanged.Subscribe(fun _ ->
+                if missing.SelectedIndex >= 0 then pick (Some absent[missing.SelectedIndex]); show()) |> resultSubscriptions.Add
+            views <- [| lazy (let page, locate = tree resultSubscriptions result pick
+                              page, fun () -> locate (selected |> Option.map (fun e -> List.rev chains[e]) |> Option.defaultValue []))
+                        lazy (let page, locate = Graph.create resultSubscriptions result pick
+                              page, fun () -> locate selected) |]
+            pick selected
+            show()
+        showSystem.IsCheckedChanged.Subscribe(fun _ -> analysis |> Option.iter bindResult) |> tabSubscriptions.Add
         let cancel () = pending |> Option.iter (fun source -> source.Cancel())
         let openFile path =
             if current <> Some path then key <- None
@@ -109,6 +157,7 @@ module internal View =
             cancel()
             let source = new CancellationTokenSource()
             pending <- Some source
+            analysis <- None
             resultSubscriptions.Clear()
             views <- [||]
             missing.ItemsSource <- null
@@ -121,44 +170,8 @@ module internal View =
                     try
                         let! result = Task.Run(fun () -> DependencyAnalysis.Read(path, search, source.Token))
                         if not source.IsCancellationRequested then
-                            let chains = Collections.Generic.Dictionary<DependencyEdge, DependencyEdge list>(HashIdentity.Reference)
-                            let paths = Collections.Generic.Dictionary<string * string * bool, DependencyEdge>()
-                            let parents = Collections.Generic.Dictionary<DependencyEdge, string>(HashIdentity.Reference)
-                            let seen = Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                            let queue = Collections.Generic.Queue<DependencyModule * DependencyEdge list>()
-                            queue.Enqueue(result.Root, [])
-                            seen.Add(result.Root.Path) |> ignore
-                            while queue.Count > 0 do
-                                let parent, route = queue.Dequeue()
-                                for edge in parent.Imports do
-                                    let next = edge :: route
-                                    chains[edge] <- next
-                                    parents[edge] <- parent.Path
-                                    paths[(parent.Path, edge.Name, edge.Delayed)] <- edge
-                                    if not (isNull edge.Target) && seen.Add(edge.Target.Path) then queue.Enqueue(edge.Target, next)
-                            let mutable selected = key |> Option.bind (fun k -> match paths.TryGetValue k with true, e -> Some e | _ -> None)
-                            let pick value =
-                                selected <- value
-                                match value with
-                                | Some (e: DependencyEdge) when isNull e.Target ->
-                                    diagnosis.Show("DLL 依赖", "解析导入", IO.Path.GetFileName(parents[e]) + " → " + e.Name, e.Problem)
-                                | _ -> diagnosis.Clear()
-                                key <- value |> Option.map (fun e -> parents[e], e.Name, e.Delayed)
-                                chainBox.Text <- match value with
-                                                 | None -> result.Root.Path
-                                                 | Some e ->
-                                                     let names = List.rev chains[e] |> List.map _.Name
-                                                     String.concat " → " (IO.Path.GetFileName(path) :: names) + Environment.NewLine + Labels.edgeLabel e
-                            let absent = chains.Keys |> Seq.filter (fun e -> isNull e.Target) |> Seq.toArray
-                            missing.ItemsSource <- absent |> Array.map (fun e -> $"{IO.Path.GetFileName parents[e]} → {e.Name}")
-                            missing.SelectionChanged.Subscribe(fun _ ->
-                                if missing.SelectedIndex >= 0 then pick (Some absent[missing.SelectedIndex]); show()) |> resultSubscriptions.Add
-                            views <- [| lazy (let page, locate = tree resultSubscriptions result pick
-                                              page, fun () -> locate (selected |> Option.map (fun e -> List.rev chains[e]) |> Option.defaultValue []))
-                                        lazy (let page, locate = Graph.create resultSubscriptions result pick
-                                              page, fun () -> locate selected) |]
-                            pick selected
-                            show()
+                            analysis <- Some result
+                            bindResult result
                     with e ->
                         if not source.IsCancellationRequested then content.Content <- TextBlock(Text = e.Message)
                 finally
@@ -211,7 +224,11 @@ module internal View =
         updateButtons()
         header.Children.Add controls
         header.Children.Add feedback
-        header.Children.Add modes
+        let viewOptions = WrapPanel(Orientation = Orientation.Horizontal)
+        showSystem.Margin <- Avalonia.Thickness(12., 0., 0., 0.)
+        viewOptions.Children.Add modes
+        viewOptions.Children.Add showSystem
+        header.Children.Add viewOptions
         header.Children.Add(TextBlock(Text = "未解析导入 · 选择后定位"))
         header.Children.Add missing
         header.Children.Add chainBox
@@ -232,6 +249,7 @@ module internal View =
         let close () =
             let release () =
                 cancel()
+                analysis <- None
                 tabSubscriptions.Clear()
                 resultSubscriptions.Clear()
                 views <- [||]

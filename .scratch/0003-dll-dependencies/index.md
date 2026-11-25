@@ -8,12 +8,14 @@
 - [x] [0003-01 当前 DLL 的依赖树](issues/01-dependency-tree.md)
 - [x] [0003-02 调整目录并解释命中结果](issues/02-dependency-search-order.md)
 - [x] [0003-03 切换依赖图](issues/03-dependency-graph.md)
+- [x] [0003-04 随时显示或隐藏系统 DLL](issues/04-system-dll-filter.md)
 
 ## 需求进度
 
 - [x] 入口与浏览（工作台提供导出与插件页签，已验证注册和独立启停）
 - [x] 解析与展示（树和图共享解析结果，均可核对完整路径与下级依赖）
 - [x] 解释分析结果（已验证目标架构、缺失原因和本机 API Set 宿主）
+- [x] 系统 DLL 显隐（2026-11-25 完成，两种视图共用开关，已用 x86 和 x64 系统 DLL 验证）
 
 ## 统一验收记录
 

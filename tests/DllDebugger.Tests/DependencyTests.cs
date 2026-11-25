@@ -79,7 +79,7 @@ public class DependencyTests
     public void DiagramUsesTheTreeEdgesAndOneNodePerHit(string? first)
     {
         var analysis = DependencyAnalysis.Read(Fixture("Root.dll"), first == null ? [] : [Fixture(first)]);
-        var (nodes, links) = Graph.project(analysis);
+        var (nodes, links) = Graph.project(new DependencyView(analysis, true));
         Assert.Equal(analysis.Modules.Count + (first == null ? 1 : 0), nodes.Length);
         Assert.Equal(analysis.Modules.Sum(m => m.Imports.Count), links.Length);
         foreach (var module in analysis.Modules)
@@ -93,5 +93,45 @@ public class DependencyTests
                     nodes[link.Destination].Detail);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(Environment.SpecialFolder.System)]
+    [InlineData(Environment.SpecialFolder.SystemX86)]
+    public void HideSystemKeepsOpenedRootInBothArchitectures(Environment.SpecialFolder folder)
+    {
+        var analysis = DependencyAnalysis.Read(Path.Combine(Environment.GetFolderPath(folder), "kernel32.dll"));
+        var filtered = new DependencyView(analysis, false);
+        Assert.Same(analysis.Root, filtered.Root);
+        var ordinary = Assert.Single(analysis.Root.Imports, e =>
+            !e.IsApiSet && string.Equals(e.Name, "ntdll.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(ordinary.Target);
+        Assert.DoesNotContain(ordinary, filtered.Imports(filtered.Root));
+        var (nodes, links) = Graph.project(filtered);
+        Assert.Equal(Labels.moduleLabel(analysis.Root), nodes[0].Detail);
+        Assert.DoesNotContain(links, link => ReferenceEquals(link.Import, ordinary));
+    }
+
+    [Fact]
+    public void FilterUsesResolvedHostPathAndRetainsUnresolvedImports()
+    {
+        var file = Fixture("Contracts.dll");
+        var analysis = DependencyAnalysis.Read(file);
+        var filtered = new DependencyView(analysis, false);
+        Assert.Null(Assert.Single(filtered.Imports(filtered.Root)).Target);
+        var (_, links) = Graph.project(filtered);
+        Assert.Same(Assert.Single(filtered.Imports(filtered.Root)), Assert.Single(links).Import);
+        Assert.Equal(analysis.Root.Imports, new DependencyView(analysis, true).Imports(analysis.Root));
+
+        var local = Directory.CreateTempSubdirectory();
+        try
+        {
+            var sameName = Path.Combine(local.FullName, "kernelbase.dll");
+            File.Copy(Fixture(@"A\LeafA.dll"), sameName);
+            var localResult = DependencyAnalysis.Read(file, [local.FullName]);
+            var localView = new DependencyView(localResult, false);
+            Assert.Contains(localView.Imports(localResult.Root), edge => edge.Target?.Path == sameName);
+        }
+        finally { local.Delete(true); }
     }
 }
