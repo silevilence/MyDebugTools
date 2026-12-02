@@ -143,7 +143,7 @@ function Check-ApiMonitor {
         Invoke-Control 'API 监控' $menuItem
         [void](Wait-Element '监控目标模式' ([Windows.Automation.ControlType]::ComboBox))
         Monitor-Tab '会话记录'
-        [void](Wait-CaptureText 'capture-status' '^$')
+        [void](Wait-CaptureText 'capture-status' '^尚无采集会话。请在「准备监控」中选择函数和目标。$')
         Monitor-Tab '准备监控'
         'PASS continue, detach, reload detail and empty history after restart'
         Set-MonitorText '搜索 SDK 函数' 'kernel32.dll!ExitProcess'

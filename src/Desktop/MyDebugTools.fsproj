@@ -1,10 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <ApplicationIcon>Assets/MyDebugTools.ico</ApplicationIcon>
     <OutputType>WinExe</OutputType>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
   </PropertyGroup>
   <ItemGroup>
+    <AvaloniaResource Include="Assets/MyDebugTools.ico" />
     <Compile Include="SignatureEditor.fs" />
     <Compile Include="BindingPanel.fs" />
     <Compile Include="DllWorkbench.fs" />

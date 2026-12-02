@@ -3,15 +3,49 @@
     <ResourceDictionary>
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
-          <SolidColorBrush x:Key="WorkspaceControlBorder">#737373</SolidColorBrush>
+          <SolidColorBrush x:Key="CardSurface">#FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="CardEdge">#D5DEEA</SolidColorBrush>
+          <SolidColorBrush x:Key="WorkCanvas">#F3F6FA</SolidColorBrush>
+          <SolidColorBrush x:Key="ToolTile">#E6EEFF</SolidColorBrush>
+          <SolidColorBrush x:Key="ToolInk">#204C9D</SolidColorBrush>
+          <SolidColorBrush x:Key="WorkspaceControlBorder">#7C8799</SolidColorBrush>
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
-          <SolidColorBrush x:Key="WorkspaceControlBorder">#ABABAB</SolidColorBrush>
+          <SolidColorBrush x:Key="CardSurface">#222936</SolidColorBrush>
+          <SolidColorBrush x:Key="CardEdge">#465367</SolidColorBrush>
+          <SolidColorBrush x:Key="WorkCanvas">#191F29</SolidColorBrush>
+          <SolidColorBrush x:Key="ToolTile">#2D405F</SolidColorBrush>
+          <SolidColorBrush x:Key="ToolInk">#BDDAFF</SolidColorBrush>
+          <SolidColorBrush x:Key="WorkspaceControlBorder">#9CAAC0</SolidColorBrush>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>
   </Styles.Resources>
   <Style Selector="TextBox, ComboBox, Button">
     <Setter Property="BorderBrush" Value="{DynamicResource WorkspaceControlBorder}" />
+  </Style>
+  <Style Selector="Border.workspace-page">
+    <Setter Property="Background" Value="{DynamicResource WorkCanvas}" />
+    <Setter Property="Padding" Value="16,12" />
+  </Style>
+  <Style Selector="Border.workspace-card">
+    <Setter Property="Background" Value="{DynamicResource CardSurface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource CardEdge}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="14,12" />
+  </Style>
+  <Style Selector="Border.tool-tile">
+    <Setter Property="Background" Value="{DynamicResource ToolTile}" />
+    <Setter Property="CornerRadius" Value="8" />
+  </Style>
+  <Style Selector="Border.tool-tile PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource ToolInk}" />
+  </Style>
+  <Style Selector="Button">
+    <Setter Property="CornerRadius" Value="5" />
+  </Style>
+  <Style Selector="WrapPanel > Button">
+    <Setter Property="Margin" Value="0,0,6,4" />
   </Style>
 </Styles>

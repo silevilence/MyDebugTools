@@ -36,7 +36,8 @@ type Workspace(window: Window) =
     let template (page: Control) =
         let reference = WeakReference<Control>(page)
         Func<IServiceProvider, obj>(fun _ ->
-            let frame = Border(Padding = Avalonia.Thickness(12., 8.))
+            let frame = Border()
+            frame.Classes.Add "workspace-page"
             frame.AttachedToVisualTree.Add(fun _ ->
                 match reference.TryGetTarget() with
                 | true, control ->

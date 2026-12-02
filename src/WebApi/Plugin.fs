@@ -3,8 +3,6 @@ namespace MyDebugTools.WebApi
 open System
 open System.Threading
 open Avalonia.Controls
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.VirtualDom
 open Avalonia.Media
 open MyDebugTools.Contracts
 open MyDebugTools.WebApi.Editor
@@ -113,17 +111,34 @@ type Plugin() =
                     }
                     events.Watch(sendButton.Click.Subscribe(fun _ -> send() |> ignore))
                     sendButton.Classes.Add("accent")
+                    let requestLine = Grid(ColumnSpacing = 6., RowSpacing = 4.)
+                    for control in [methodBox :> Control; url; sendButton] do requestLine.Children.Add control
+                    let arrange compact =
+                        requestLine.ColumnDefinitions <- ColumnDefinitions(if compact then "*,Auto" else "Auto,*,Auto")
+                        requestLine.RowDefinitions <- RowDefinitions(if compact then "Auto,Auto" else "Auto")
+                        Grid.SetRow(methodBox, if compact then 1 else 0)
+                        Grid.SetColumn(url, if compact then 0 else 1)
+                        Grid.SetColumnSpan(url, if compact then 2 else 1)
+                        Grid.SetRow(sendButton, if compact then 1 else 0)
+                        Grid.SetColumn(sendButton, if compact then 1 else 2)
+                        methodBox.Width <- if compact then System.Double.NaN else 96.
+                    arrange false
+                    events.Watch(requestLine.SizeChanged.Subscribe(fun e ->
+                        let compact = e.NewSize.Width < 360.
+                        if compact <> (requestLine.ColumnDefinitions.Count = 2) then arrange compact))
                     let toolbar = stack [
                         definitions.Label
-                        row [ TextBlock(Text = "方法"); methodBox; TextBlock(Text = "超时（秒）"); timeout ]
-                        TextBlock(Text = "URL"); url
-                        row [sendButton; cancel; button events "查看响应" (fun () -> tabs.SelectedItem <- response)]
+                        requestLine
+                        row [ TextBlock(Text = "超时（秒）", VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center); timeout
+                              cancel; button events "查看响应" (fun () -> tabs.SelectedItem <- response) ]
                         status; diagnosis.Control
                     ]
-                    DockPanel.create [
-                        DockPanel.children [
-                            ContentControl.create [ ContentControl.content toolbar; DockPanel.dock Dock.Top ]
-                            ContentControl.create [ ContentControl.content tabs ]
-                        ]
-                    ] |> VirtualDom.create
+                    let layout = DockPanel()
+                    let scroll = ScrollViewer(Content = toolbar)
+                    DockPanel.SetDock(scroll, Dock.Top)
+                    layout.Children.Add scroll
+                    layout.Children.Add tabs
+                    events.Watch(layout.SizeChanged.Subscribe(fun e ->
+                        scroll.MaxHeight <- max 56. (e.NewSize.Height * 0.55)))
+                    layout
             }

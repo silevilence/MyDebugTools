@@ -62,6 +62,7 @@ type Definitions(events: Events, capture: unit -> Definition, apply: Definition 
             drafts.Add(snapshot())
             draftList.ItemsSource <- drafts |> Seq.mapi (fun i (d, _) -> $"{i + 1} · {d.Method} {d.Url}") |> Seq.toArray
             draftList.SelectedIndex <- drafts.Count - 1
+        draftList.IsVisible <- drafts.Count > 0
         confirm.IsVisible <- false
         let action = pending
         pending <- ignore
@@ -78,14 +79,18 @@ type Definitions(events: Events, capture: unit -> Definition, apply: Definition 
         events.Watch(folders.SelectionChanged.Subscribe(fun _ -> selectFolder()))
         run (fun () -> refresh "") ()
     member _.Content =
-        stack [ TextBlock(Text = "内部目录"); folders; items; button events "打开接口" (run openSelected)
+        let resumeDraft = button events "返回所选草稿" (fun () ->
+            if draftList.SelectedIndex >= 0 then
+                let d, args = drafts[draftList.SelectedIndex]
+                replace (fun () -> openDefinition d; restoreValues d args; report "已恢复草稿"))
+        resumeDraft.IsEnabled <- draftList.SelectedIndex >= 0
+        events.Watch(draftList.SelectionChanged.Subscribe(fun _ -> resumeDraft.IsEnabled <- draftList.SelectedIndex >= 0))
+        draftList.IsVisible <- drafts.Count > 0
+        stack [ MyDebugTools.Contracts.WorkspaceUi.section "内部目录"; folders; items; button events "打开接口" (run openSelected)
                 TextBlock(Text = "保存到目录"); folder; TextBlock(Text = "接口名称"); title
                 row [ button events "保存定义" (run save)
                       button events "新建临时请求" (fun () -> replace (fun () -> openDefinition Library.blank; report "临时请求")) ]
-                confirm; draftList; button events "返回所选草稿" (fun () ->
-                    if draftList.SelectedIndex >= 0 then
-                        let d, args = drafts[draftList.SelectedIndex]
-                        replace (fun () -> openDefinition d; restoreValues d args; report "已恢复草稿")) ]
+                confirm; draftList; resumeDraft ]
     member _.Label = sourceLabel
     member _.Source =
         saved |> Array.tryFind (fun d -> d.Id = id)

@@ -74,6 +74,7 @@ type HistoryView(events: Events, dir, report: string -> unit) =
             rows <- History.list dir
             let previous = selected |> Option.bind (fun id -> rows |> Array.tryFindIndex (fun e -> e.Id = id))
             if selected.IsSome && previous.IsNone then report "原记录已清空或超过保留上限。"
+            items.IsVisible <- rows.Length > 0
             empty.IsVisible <- rows.Length = 0
             clear.IsEnabled <- rows.Length > 0
             details.IsVisible <- rows.Length > 0
@@ -93,4 +94,4 @@ type HistoryView(events: Events, dir, report: string -> unit) =
         events.Watch(items.SelectionChanged.Subscribe(fun _ -> select()))
     member _.Refresh() = refresh()
     member _.Content =
-        stack [ TextBlock(Text = $"最近 {History.limit} 次请求"); empty; items; details; clear; confirm ]
+        stack [ MyDebugTools.Contracts.WorkspaceUi.section $"最近 {History.limit} 次请求"; empty; items; details; clear; confirm ]

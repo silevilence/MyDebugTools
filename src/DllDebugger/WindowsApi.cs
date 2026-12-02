@@ -79,10 +79,13 @@ public static class WindowsApi
         throw new InvalidDataException("转发导出形成循环：" + f);
     }
 
-    public static MonitorFunction[] Installed()
+    public static MonitorFunction[] Installed() => Installed(CancellationToken.None);
+
+    public static MonitorFunction[] Installed(CancellationToken cancellationToken)
     {
         var images = new Dictionary<string, DllImage>(StringComparer.OrdinalIgnoreCase);
         return All.Select(f => {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!f.Selectable) return f;
             List<string> supported = [], reasons = [];
             foreach (var arch in new[] { "x86", "x64" })

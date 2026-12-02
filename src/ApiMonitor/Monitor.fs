@@ -21,13 +21,15 @@ module private View =
         control.Click.Add(fun _ -> handler())
         control
 
-    let create (target: unit -> DebugTarget option) () =
+    let create (lifetime: Threading.CancellationToken) (target: unit -> DebugTarget option) () =
         let layout = DockPanel()
         let query = input "搜索 SDK 函数"
         let dll = input "监控 DLL 路径"
         let store = SignatureStore(IO.Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "MyDebugTools", "signatures"))
-        let installed = WindowsApi.Installed()
-        let mutable source = installed
+        let mutable installed: MonitorFunction array option = None
+        let mutable source: MonitorFunction array = [||]
+        let mutable usingSdk = true
+        let mutable probing = false
         let diagnosis = DiagnosticPanel()
         let message = TextBlock(TextWrapping = TextWrapping.Wrap)
         let results = ListBox(Height = 130.)
@@ -63,7 +65,7 @@ module private View =
                 add.IsEnabled <- f.Selectable && not (selected.Contains f)
                 if selected.Contains f then details.Text <- details.Text + " · 已加入"
             | _ ->
-                details.Text <- $"{sourceName.Text} · 没有匹配项。可清除搜索或切换来源。"
+                details.Text <- if probing && usingSdk then "" else $"{sourceName.Text} · 没有匹配项。可清除搜索或切换来源。"
                 add.IsEnabled <- false
         results.SelectionChanged.Add(fun _ -> update())
         chosen.SelectionChanged.Add(fun _ -> update())
@@ -80,15 +82,38 @@ module private View =
                 let image = DllImage.Open dll.Text
                 sourceName.Text <- $"函数来源 · {IO.Path.GetFileName image.Path}"
                 source <- image.Exports |> Seq.map (fun e -> MonitorFunction.FromExport(image, e, store)) |> Seq.toArray
+                usingSdk <- false
                 query.Text <- ""
                 search()
                 message.Text <- image.Path
             with e -> message.Text <- e.Message)
-        let sdk = button "使用 SDK 目录" (fun () ->
-            sourceName.Text <- "函数来源 · Windows SDK"
-            source <- installed
-            query.Text <- ""
-            search())
+        let useSdk () = task {
+            usingSdk <- true
+            let show functions =
+                sourceName.Text <- "函数来源 · Windows SDK"
+                source <- functions
+                search()
+            match installed with
+            | Some functions -> show functions
+            | None when not probing ->
+                probing <- true
+                sourceName.Text <- "正在读取本机 SDK 函数目录…"
+                source <- [||]
+                search()
+                try
+                    let! functions = Task.Run((fun () -> WindowsApi.Installed(lifetime)), lifetime)
+                    probing <- false
+                    if not lifetime.IsCancellationRequested then
+                        installed <- Some functions
+                        if usingSdk then show functions
+                with e ->
+                    if usingSdk && not lifetime.IsCancellationRequested then sourceName.Text <- $"读取 SDK 目录失败 · {e.Message}。可点击「使用 SDK 目录」重试。"
+                probing <- false
+            | None -> ()
+        }
+        let sdk = button "使用 SDK 目录" (fun () -> query.Text <- ""; useSdk() |> ignore)
+        let initialProbe = lazy (useSdk() |> ignore)
+        layout.AttachedToVisualTree.Add(fun _ -> initialProbe.Force())
         let exe = input "目标 EXE 路径"
         let args = input "程序参数"
         let history = ComboBox()
@@ -106,7 +131,7 @@ module private View =
                 history.SelectedIndex <- if index >= 0 && index < labels.Length then index else labels.Length - 1
         let calls = ListBox(Height = 160.)
         let detail = TextBlock(TextWrapping = TextWrapping.Wrap)
-        let state = TextBlock(TextWrapping = TextWrapping.Wrap)
+        let state = TextBlock(Text = "尚无采集会话。请在「准备监控」中选择函数和目标。", TextWrapping = TextWrapping.Wrap)
         AutomationProperties.SetAutomationId(state, "capture-status")
         AutomationProperties.SetAutomationId(detail, "call-detail")
         let functionFilter = input "筛选记录函数"
@@ -196,12 +221,20 @@ module private View =
         let timer = DispatcherTimer(Interval = TimeSpan.FromMilliseconds 400.)
         timer.Tick.Add(fun _ -> updateHistory(); refresh(); prepare())
         let setup = StackPanel(Spacing = 8.)
-        let inputs: Control list = [sourceName; sdk; dll; load; query; clear; results; details; add; count; chosen; remove
-                                    TextBlock(Text = "选择目标"); mode; exe; args; start; pid; attach; message; diagnosis.Control]
-        for control in inputs do setup.Children.Add control
+        let section title (controls: Control list) =
+            let body = StackPanel(Spacing = 6.)
+            body.Children.Add(WorkspaceUi.section title)
+            for control in controls do body.Children.Add control
+            setup.Children.Add(WorkspaceUi.surface body)
+        section "查找函数" [WorkspaceUi.commandLine sourceName sdk; WorkspaceUi.commandLine dll load;
+                          WorkspaceUi.commandLine query clear; results; details; add]
+        section "监控清单" [WorkspaceUi.commandLine count remove; chosen]
+        section "选择目标" [mode; exe; args; start; pid; attach; message; diagnosis.Control]
         let recording = DockPanel()
         let top = StackPanel(Spacing = 4.)
-        for control in [history :> Control; state; stop; matches] do top.Children.Add control
+        top.Children.Add(WorkspaceUi.commandLine history stop)
+        top.Children.Add state
+        top.Children.Add matches
         DockPanel.SetDock(top, Dock.Top)
         recording.Children.Add top
         let body = StackPanel(Spacing = 6.)
@@ -210,7 +243,7 @@ module private View =
         timeline.Items.Add(TabItem(Header = "准备监控", Content = ScrollViewer(Content = setup))) |> ignore
         timeline.Items.Add(TabItem(Header = "会话记录", Content = recording)) |> ignore
         timeline.SelectedIndex <- if sessions.Length = 0 then 0 else 1
-        let title = TextBlock(Text = "API 监控", FontSize = 24.)
+        let title = WorkspaceUi.title "API 监控"
         DockPanel.SetDock(title, Dock.Top)
         layout.Children.Add title
         layout.Children.Add timeline
@@ -221,6 +254,8 @@ module private View =
 type Plugin() =
     interface IDesktopPlugin with
         member _.Activate reg =
+            let lifetime = new Threading.CancellationTokenSource()
+            reg.Own { new IDisposable with member _.Dispose() = lifetime.Cancel(); lifetime.Dispose() }
             let active () = CaptureHistory.Sessions() |> Array.filter (fun s -> not s.Completion.IsCompleted)
             let stop () : Task = task {
                 let sessions = active()
@@ -235,4 +270,4 @@ type Plugin() =
                           Stop = stop }
             reg.Own { new IDisposable with member _.Dispose() = stop().GetAwaiter().GetResult() }
             PageDocumentation.describe reg "api.monitor" "准备采集并查看已记录的调用"
-            reg.Page { Id = "api.monitor"; Title = "API 监控"; Create = View.create reg.CurrentTarget }
+            reg.Page { Id = "api.monitor"; Title = "API 监控"; Create = View.create lifetime.Token reg.CurrentTarget }

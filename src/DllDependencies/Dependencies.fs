@@ -222,13 +222,14 @@ module internal View =
             remove.IsEnabled <- i >= 0
         order.SelectionChanged.Subscribe(fun _ -> updateButtons()) |> tabSubscriptions.Add
         updateButtons()
+        controls.Margin <- Avalonia.Thickness(0., 2., 0., 2.)
         header.Children.Add controls
         header.Children.Add feedback
         let viewOptions = WrapPanel(Orientation = Orientation.Horizontal)
         showSystem.Margin <- Avalonia.Thickness(12., 0., 0., 0.)
         viewOptions.Children.Add modes
         viewOptions.Children.Add showSystem
-        header.Children.Add viewOptions
+        header.Children.Insert(0, viewOptions)
         header.Children.Add(TextBlock(Text = "未解析导入 · 选择后定位"))
         header.Children.Add missing
         header.Children.Add chainBox

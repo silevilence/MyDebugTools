@@ -41,7 +41,7 @@ let plugin (window: Window) (host: Host) (requests: IObservable<string * string 
                     let tabs = TabControl()
                     let mounted = ResizeArray<DllTab * TabItem * DllTabView>()
                     let path = TextBox(PlaceholderText = "DLL 文件路径")
-                    let status = TextBlock(TextWrapping = Avalonia.Media.TextWrapping.Wrap)
+                    let status = TextBlock(Text = "粘贴 DLL 路径或浏览文件，即可查看导出函数。", TextWrapping = Avalonia.Media.TextWrapping.Wrap)
                     let exports = ListBox(Height = 160.)
                     let filter = TextBox(PlaceholderText = "按名称或序号查找")
                     AutomationProperties.SetName(filter, "筛选导出")
@@ -138,16 +138,20 @@ let plugin (window: Window) (host: Host) (requests: IObservable<string * string 
                         with e ->
                             let active = image |> Option.map _.Path |> Option.defaultValue "无"
                             status.Text <- $"打开 {file} 失败 · {e.Message}　当前 DLL · {active}"
-                    header.Children.Add(TextBlock(Text = "DLL 工作台", FontSize = 24.))
-                    header.Children.Add path
-                    header.Children.Add(row [
-                        button "打开 DLL" (fun () -> openFile path.Text)
+                    header.Children.Add(WorkspaceUi.title "DLL 工作台")
+                    let openButton = button "打开 DLL" (fun () -> openFile path.Text)
+                    openButton.Classes.Add "accent"
+                    let fileActions = row [
+                        openButton
                         button "浏览文件…" (fun () ->
                             task {
                                 let! files = window.StorageProvider.OpenFilePickerAsync(FilePickerOpenOptions(Title = "选择原生 DLL"))
                                 if files.Count > 0 then openFile (files[0].TryGetLocalPath())
                             } |> ignore)
-                    ])
+                    ]
+                    header.Children.Add(WorkspaceUi.commandLine path fileActions)
+                    path.KeyDown.Add(fun e ->
+                        if e.Key = Avalonia.Input.Key.Enter then openFile path.Text; e.Handled <- true)
                     header.Children.Add status
                     panel.IsVisible <- false
                     panel.Children.Add(TextBlock(Text = "筛选导出"))
@@ -170,6 +174,7 @@ let plugin (window: Window) (host: Host) (requests: IObservable<string * string 
                     panel.Children.Add signaturePanel
                     panel.Children.Add callPanel
                     AutomationProperties.SetName(declaration, "C 声明")
+                    signaturePanel.Children.Add(WorkspaceUi.section "函数签名")
                     signaturePanel.Children.Add declaration
                     signaturePanel.Children.Add(button "识别 C 声明" (fun () ->
                         try
@@ -234,6 +239,7 @@ let plugin (window: Window) (host: Host) (requests: IObservable<string * string 
                                         invalid.Add param.Name |> ignore
                                         formProblem.Text <- $"{param.Name} 需要有效的 JSON 值。")
                         with e -> formProblem.Text <- e.Message
+                    callPanel.Children.Add(WorkspaceUi.section "调用参数")
                     callPanel.Children.Add(button "按已确认签名填写" editArguments)
                     callPanel.Children.Add callFields
                     callPanel.Children.Add formProblem

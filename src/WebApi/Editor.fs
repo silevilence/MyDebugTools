@@ -100,13 +100,14 @@ type Parameters() =
             Expander(Header = "参数定义", Content = row [
                 stack [TextBlock(Text = "保存的默认值"); defaultValue]; stack [TextBlock(Text = "类型"); typeName]; required; stack [TextBlock(Text = "说明"); description] ])
         ]
+        let card = MyDebugTools.Contracts.WorkspaceUi.surface line
         let entry = read, handlers
         let remove () =
             entries.Remove entry |> ignore
-            panel.Children.Remove line |> ignore
+            panel.Children.Remove card |> ignore
             (handlers :> IDisposable).Dispose()
         line.Children.Add(button handlers "移除参数" remove)
-        panel.Children.Add line
+        panel.Children.Add card
         entries.Add entry
     member _.Content(events) =
         stack [ TextBlock(Text = "路径参数使用 {参数名} 占位"); panel

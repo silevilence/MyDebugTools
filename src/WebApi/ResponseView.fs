@@ -11,7 +11,7 @@ type ResponseView(events: Events) =
     let code = SyntaxEditor(IsReadOnly = true) |> named "格式化响应"
     let preview = StackPanel(Spacing = 6.)
     let message = TextBlock(TextWrapping = TextWrapping.Wrap)
-    let subject = SelectableTextBlock(Text = "尚未发送请求。", TextWrapping = TextWrapping.Wrap)
+    let subject = SelectableTextBlock(FontWeight = FontWeight.SemiBold, Text = "尚未发送请求。", TextWrapping = TextWrapping.Wrap)
     let host = ContentControl()
     let mutable media = ""
     let original = button events "原文" (fun () -> host.Content <- raw; message.Text <- "")
@@ -36,10 +36,11 @@ type ResponseView(events: Events) =
     let selectMode (chosen: Button) =
         for b in [original; formatted; html] do
             if b = chosen then b.Classes.Add("accent") else b.Classes.Remove("accent") |> ignore
-    let result = stack [ TextBlock(Text = "响应头"); headers; row [original; formatted; html]; message; host ]
+    let result = stack [ WorkspaceUi.section "响应头"; headers; WorkspaceUi.section "响应正文"; row [original; formatted; html]; message; host ]
     do
         for b in [original; formatted; html] do events.Watch(b.Click.Subscribe(fun _ -> selectMode b))
         result.IsVisible <- false
+        headers.FontFamily <- FontFamily("Consolas")
         headers.IsReadOnly <- true
         raw.IsReadOnly <- true
         formatted.IsVisible <- false

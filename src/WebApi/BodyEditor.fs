@@ -26,7 +26,7 @@ type BodyEditor(events: Events) =
     let fields = stack [ TextBlock(Text = "内容类型"); media; TextBlock(Text = "原文（正文参数使用 {参数名}）")
                          raw; format; diagnostic; report.Control ]
     let path = field "二进制文件路径"
-    let binary = stack [ path; browseFile events path ]
+    let binary = WorkspaceUi.commandLine path (browseFile events path)
     let editFields = Event<unit>()
     let edit = button events "编辑正文字段" (fun () -> editFields.Trigger())
     let instructions = TextBlock(TextWrapping = Avalonia.Media.TextWrapping.Wrap)
@@ -45,7 +45,7 @@ type BodyEditor(events: Events) =
         events.Watch(media.TextChanged.Subscribe(fun _ -> syntax()))
         events.Watch(kind.SelectionChanged.Subscribe(fun _ -> refresh()))
     member _.EditFields = editFields.Publish
-    member _.Content = stack [ TextBlock(Text = "正文类型"); kind; fields; instructions; edit; binary ]
+    member _.Content = stack [ WorkspaceUi.section "正文类型"; kind; fields; instructions; edit; binary ]
     member _.Read() =
         { Kind = string kind.SelectedItem; MediaType = value media
           Text = match kind.SelectedIndex with 1 -> raw.Text | 4 -> value path | _ -> "" }

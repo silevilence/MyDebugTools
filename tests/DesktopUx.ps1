@@ -7,10 +7,25 @@ function Initialize-UxCapture {
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr wnd,uint message,IntPtr key,IntPtr flags);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr owner);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr owner);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool CloseClipboard();
 '@
+    }
+    function script:Resize-TestWindow($width, $height) {
+        # Queue the resize on the window thread. A synchronous UIA Resize can deadlock during layout.
+        $ok = [MyDebugTools.Tests.UxWindow]::SetWindowPos($appProcess.MainWindowHandle, 0, 0, 0,
+            [int]($width * $dpi / 96), [int]($height * $dpi / 96), 0x4016)
+        if (!$ok) { throw "Could not resize test window to $width x $height" }
+        for ($i = 0; $i -lt 40; $i++) {
+            $bounds = $window.Current.BoundingRectangle
+            # Windows may enlarge the requested dimensions by the non-client frame.
+            if ([Math]::Abs($bounds.Width * 96 / $dpi - $width) -lt 20 -and
+                [Math]::Abs($bounds.Height * 96 / $dpi - $height) -lt 44) { return }
+            Start-Sleep -Milliseconds 50
+        }
+        throw "Unexpected test window bounds after resize: $bounds"
     }
     function script:Snapshot($name) {
         $rect = $window.Current.BoundingRectangle
@@ -31,8 +46,7 @@ function Check-DesktopUx {
     [void](Wait-Element '启用并打开请求' $button)
     Snapshot 'home'
     $dpi = [MyDebugTools.Tests.UxWindow]::GetDpiForWindow($appProcess.MainWindowHandle)
-    $transform = $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern)
-    $transform.Resize(580*$dpi/96,400*$dpi/96)
+    Resize-TestWindow 580 400
     [void](Wait-Element '启用并打开依赖' $button)
     Snapshot 'home-narrow'
     Invoke-Control '调试目标' $menuItem
@@ -41,6 +55,7 @@ function Check-DesktopUx {
     (Wait-Element '诊断详情' $button).GetCurrentPattern($toggle).Toggle()
     $first = (Wait-Element '诊断摘要' $edit).GetCurrentPattern($value).Current.Value
     Invoke-Control '复制诊断信息'
+    [void](Wait-Element '已复制诊断信息' $label)
     $actual = Get-Clipboard -Raw
     if ($actual -cne $first) {throw "Clipboard mismatch. UI feedback: $(($window.FindAll(4,[Windows.Automation.Condition]::TrueCondition)|ForEach-Object {$_.Current.Name}) -join ' / ')"}
     (Wait-Element '进程 ID' $edit).GetCurrentPattern($value).SetValue('abc')
@@ -57,7 +72,7 @@ function Check-DesktopUx {
     if ((Get-Clipboard -Raw) -cne $second) {throw 'Clipboard did not recover'}
     Snapshot 'target-error'
     'PASS target correction, clipboard equality, failure fallback and recovery'
-    $transform.Resize(860*$dpi/96,580*$dpi/96)
+    Resize-TestWindow 860 580
     foreach ($arch in 'x86','x64') {
         $file = (Resolve-Path "$DllFixtures/$arch/fixture.dll").Path
         (Wait-Element '目标 DLL 路径' $edit).GetCurrentPattern($value).SetValue($file)
@@ -70,6 +85,19 @@ function Check-DesktopUx {
     }
     Open-Manager
     Snapshot 'plugin-table'
+    (Wait-Element '查找插件' $edit).GetCurrentPattern($value).SetValue('sample.workbench')
+    (Wait-Element '工作台（示例）详情' $button).GetCurrentPattern($toggle).Toggle()
+    foreach ($width in 860,580) {
+        Resize-TestWindow $width 580
+        $details = Wait-Element 'sample.workbench 详细信息' $edit
+        $details.SetFocus()
+        if ($details.Current.BoundingRectangle.Width -lt $window.Current.BoundingRectangle.Width * 0.75) {
+            throw 'Expanded plugin details do not use the width of the card'
+        }
+        Snapshot "plugin-details-$width"
+    }
+    Resize-TestWindow 860 580
+
     (Wait-Element '查找插件' $edit).GetCurrentPattern($value).SetValue('dll.dependencies')
     for ($i = 0; $i -lt 30; $i++) {
         $reference = $window.FindAll(4,[Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ControlType -eq $button -and $_.Current.Name -like 'DLL 依赖 · *' } | Select-Object -First 1
@@ -169,7 +197,7 @@ function Check-FloatingUx {
     }
     Invoke-Control 'Web API' $menuItem
     if ((Wait-Element 'URL' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne $draft) { throw 'Floating plugin reload cleared the independent draft' }
-    $boundary = (Wait-Element 'HTTP 响应' $tab).Current.BoundingRectangle.Left - $window.Current.BoundingRectangle.Left
+    $boundary = (Wait-Element 'HTTP 响应' $tab).Current.BoundingRectangle.Left - (Wait-Element 'Root dock' ([Windows.Automation.ControlType]::Pane)).Current.BoundingRectangle.Left
     $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
     if (!$appProcess.WaitForExit(5000)) {throw 'Floating window kept the desktop running'}
     $file = Join-Path $work.FullName 'MyDebugTools/layout.json'
@@ -180,7 +208,7 @@ function Check-FloatingUx {
     $saved | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath $file
     Start-Desktop
     $returned = Floating-Content '第三方 A v1'
-    $restoredBoundary = (Wait-Element 'HTTP 响应' $tab).Current.BoundingRectangle.Left - $window.Current.BoundingRectangle.Left
+    $restoredBoundary = (Wait-Element 'HTTP 响应' $tab).Current.BoundingRectangle.Left - (Wait-Element 'Root dock' ([Windows.Automation.ControlType]::Pane)).Current.BoundingRectangle.Left
     if ([Math]::Abs($restoredBoundary-$boundary) -gt 6 -or (Find-Element '调试目标' $tab)) { throw 'Split proportion or hidden state changed on restart' }
     if ($returned.Current.BoundingRectangle.Right -le 0 -or $returned.Current.BoundingRectangle.Bottom -le 0) {throw 'Floating window outside the display'}
     $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
@@ -209,8 +237,7 @@ function Check-Appearance {
     $dpi = [MyDebugTools.Tests.UxWindow]::GetDpiForWindow($appProcess.MainWindowHandle)
     "Published window DPI $dpi"
     Snapshot 'home'
-    $transform = $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern)
-    $transform.Resize(580*$dpi/96,400*$dpi/96)
+    Resize-TestWindow 580 400
     [void](Wait-Element '启用并打开监控' $button)
     Snapshot 'narrow'
     Invoke-Control '调试目标' $menuItem
@@ -232,7 +259,7 @@ function Check-Appearance {
         Invoke-Control '首页' $menuItem
         [void](Wait-Element '启用并打开依赖' $button)
     }
-    $transform.Resize(860*$dpi/96,580*$dpi/96)
+    Resize-TestWindow 860 580
     Open-Manager
     Snapshot 'table'
 }

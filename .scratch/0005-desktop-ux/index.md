@@ -59,3 +59,6 @@ Status: ready-for-agent
 - [x] 2026-11-21 保存[改版前走查与截图](audit.md)。
 - [x] 2026-11-24 完成 54 项解决方案测试、发布版 Windows UI 自动化、隔离系统剪贴板与真实鼠标验证。见[验收与截图](acceptance.md)。
 - [x] 三名无项目上下文的 Agent 独立走完任务卡。HTTP 卡首次复制遇到的环境问题、原参与者复验及新增盲测者的实际粘贴文本均单独登记。见[任务卡记录](agent-trials.md)。
+
+- [x] 2026-12-02 [全工作区界面复审与优化](issues/21-workspace-polish.md)
+- [x] 2026-12-02 [宿主启动优化、插件详情与图标](issues/22-startup-and-plugin-details.md)。首次启动的输入法停顿已定位，仍可复现。

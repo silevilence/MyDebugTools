@@ -55,3 +55,24 @@ type PanelOutlet(title: string) =
     member _.Inline = inlineHost
     member _.Companion = companion :> Control
     member _.Set(value: Control) = content <- value; move()
+
+/// Shared visual hierarchy for the built-in workspace pages.
+module WorkspaceUi =
+    let private label size weight text =
+        TextBlock(Text = text, FontSize = size, FontWeight = weight, TextWrapping = TextWrapping.Wrap)
+
+    let title text = label 24. FontWeight.SemiBold text
+    let section text = label 16. FontWeight.SemiBold text
+
+    let surface (content: Control) =
+        let frame = Border(Child = content)
+        frame.Classes.Add "workspace-card"
+        frame
+
+    /// Keep an address field and its commit action together, including in a split pane.
+    let commandLine (field: Control) (action: Control) =
+        let line = Grid(ColumnDefinitions = ColumnDefinitions("*,Auto"), ColumnSpacing = 8.)
+        Grid.SetColumn(action, 1)
+        line.Children.Add field
+        line.Children.Add action
+        line

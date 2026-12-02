@@ -91,29 +91,33 @@ let private targets (window: Window) (host: Host) openTask () =
         | Some (ProcessId _) -> openTask ["api.monitor"] "api.monitor" "" None
         | None -> ())
     let panel = StackPanel(Spacing = 8.)
-    let addButton label run = panel.Children.Add(button label run |> VirtualDom.create)
-    panel.Children.Add(TextBlock(Text = "调试目标", FontSize = 24.))
-    panel.Children.Add active
-    panel.Children.Add next
-    panel.Children.Add(TextBlock(Text = "DLL 文件路径"))
-    panel.Children.Add file
-    addButton "选择目标 DLL" (fun () -> openFile file.Text)
-    addButton "浏览 DLL…" (fun () ->
+    panel.Children.Add(WorkspaceUi.title "调试目标")
+    let fileSection = StackPanel(Spacing = 8.)
+    fileSection.Children.Add(WorkspaceUi.section "DLL 文件路径")
+    let browse = button "浏览 DLL…" (fun () ->
         task {
             let! files = window.StorageProvider.OpenFilePickerAsync(FilePickerOpenOptions(Title = "选择目标 DLL"))
             if files.Count > 0 then
                 file.Text <- files[0].TryGetLocalPath()
                 openFile file.Text
-        } |> ignore)
-    panel.Children.Add(TextBlock(Text = "进程 ID"))
-    panel.Children.Add pid
+        } |> ignore) |> VirtualDom.create
+    fileSection.Children.Add(WorkspaceUi.commandLine file browse)
+    fileSection.Children.Add(button "选择目标 DLL" (fun () -> openFile file.Text) |> VirtualDom.create)
+    file.KeyDown.Add(fun e ->
+        if e.Key = Input.Key.Enter then openFile file.Text; e.Handled <- true)
+    panel.Children.Add(WorkspaceUi.surface fileSection)
     let selectProcess () =
         show "选择进程" ("PID " + string pid.Text) (fun () ->
             if String.IsNullOrWhiteSpace pid.Text then invalidOp "请输入大于 0 的进程 ID。"
             match Int32.TryParse pid.Text with
             | true, id when id > 0 -> ProcessId id
             | _ -> invalidOp "进程 ID 须为大于 0 的整数。请修改后重试。")
-    addButton "选择目标进程" selectProcess
+    let processSection = StackPanel(Spacing = 8.)
+    processSection.Children.Add(WorkspaceUi.section "进程 ID")
+    processSection.Children.Add(WorkspaceUi.commandLine pid (button "选择目标进程" selectProcess |> VirtualDom.create))
+    panel.Children.Add(WorkspaceUi.surface processSection)
+    panel.Children.Add active
+    panel.Children.Add next
     pid.KeyDown.Add(fun e ->
         if e.Key = Input.Key.Enter then selectProcess(); e.Handled <- true)
     panel.Children.Add feedback
@@ -146,14 +150,20 @@ type MainWindow() as window =
     let filter = TextBox(PlaceholderText = "按插件名称查找")
     let flat = CheckBox(Content = "全部插件（平表）")
     let notices = Dictionary<string, string>()
-    let rows = StackPanel(Spacing = 4.)
+    let rows = StackPanel(Spacing = 8.)
+    let expandedPlugins = HashSet<string>()
     let mutable closeAfterChange = false
     let mutable current = "core.home"
     let dllRequests = Event<string * string option>()
-    let home = StackPanel(Spacing = 8.)
+    let home = StackPanel(Spacing = 12.)
+    let mutable homeFirstAction: Button option = None
     let homeMessage = TextBlock(TextWrapping = Media.TextWrapping.Wrap)
     let mutable opening = false
     let updates = Updates.Panel(window, host, fun () -> manager.IsEnabled && not opening)
+
+    let versionBar =
+        let version = TextBlock(Text = $"MyDebugTools {Updates.current} · Windows x64", VerticalAlignment = VerticalAlignment.Center)
+        WorkspaceUi.commandLine version updates.Check
 
     let confirmStop target verb = task {
         let dialog = Window(Title = verb + "插件", Width = 460., Height = 180.,
@@ -332,33 +342,67 @@ type MainWindow() as window =
         views.Items.Add reset |> ignore
         menu.Items.Add views |> ignore
         home.Children.Clear()
-        home.Children.Add(TextBlock(Text = "开始调试", FontSize = 24.))
-        let group title description entries =
-            home.Children.Add(TextBlock(Text = title, FontSize = 18.))
-            home.Children.Add(TextBlock(Text = description, TextWrapping = Media.TextWrapping.Wrap))
-            let commands = WrapPanel()
+        homeFirstAction <- None
+        home.Children.Add(WorkspaceUi.title "开始调试")
+        let cards = Grid(ColumnSpacing = 12., RowSpacing = 10.)
+        let arrange width =
+            let wide = width >= 740.
+            cards.ColumnDefinitions <- ColumnDefinitions(if wide then "*,*,*" else "*")
+            cards.RowDefinitions <- RowDefinitions(if wide then "Auto" else "Auto,Auto,Auto")
+            cards.Children |> Seq.iteri (fun index card ->
+                Grid.SetColumn(card, if wide then index else 0)
+                Grid.SetRow(card, if wide then 0 else index))
+        let group icon title description entries =
+            let line = Grid(RowDefinitions = RowDefinitions("Auto,*,Auto"), RowSpacing = 10.)
+            let glyph = PathIcon(Data = Media.Geometry.Parse icon, Width = 22., Height = 22.)
+            let tile = Border(Width = 44., Height = 44., Child = glyph, VerticalAlignment = VerticalAlignment.Top)
+            tile.Classes.Add "tool-tile"
+            let heading = DockPanel()
+            DockPanel.SetDock(tile, Dock.Left)
+            tile.Margin <- Thickness(0., 0., 12., 0.)
+            heading.Children.Add tile
+            let name = WorkspaceUi.section title
+            name.VerticalAlignment <- VerticalAlignment.Center
+            heading.Children.Add name
+            line.Children.Add heading
+            let summary = TextBlock(Text = description, TextWrapping = Media.TextWrapping.Wrap)
+            Grid.SetRow(summary, 1)
+            line.Children.Add summary
+            let commands = WrapPanel(Margin = Thickness(0., 3., 0., 0.))
             for label, plugins, page, tab in entries do
-                let missing = plugins |> List.filter (host.Enabled >> not)
-                let caption = if missing.IsEmpty then $"打开{label}" else $"启用并打开{label}"
-                let b = Button(Content = caption, Margin = Thickness(0., 0., 8., 0.))
-                if label <> "依赖" then b.Classes.Add("accent")
+                let missing = plugins |> List.exists (host.Enabled >> not)
+                let caption = if missing then $"启用并打开{label}" else $"打开{label}"
+                let b = Button(Content = caption)
+                if homeFirstAction.IsNone then homeFirstAction <- Some b
                 b.Click.Add(fun _ -> openTask plugins page tab None)
                 commands.Children.Add b
-            home.Children.Add commands
-        group "查看 DLL 导出或依赖" "用 DLL 工作台浏览文件和函数。依赖页签显示引用关系。" [
+            Grid.SetRow(commands, 2)
+            line.Children.Add commands
+            cards.Children.Add(WorkspaceUi.surface line)
+        group "M3,3 H21 V21 H3 Z M5,5 V19 H19 V5 Z M8,8 H16 V10 H8 Z M8,13 H13 V15 H8 Z" "DLL 工作台" "查看导出函数、准备调用，或沿依赖链查找缺失模块。" [
             "导出", ["dll.debugger"], "dll.debugger", "导出"
             "依赖", ["dll.debugger"; "dll.dependencies"], "dll.debugger", "依赖" ]
-        group "监控程序调用" "用 API 监控选择函数、观察调用记录。" [
+        group "M1,12 H6 L9,3 L13,18 L16,9 L18,12 H23 V14 H17 L16.5,13 L13,23 L9,9 L7.5,14 H1 Z" "API 监控" "选择要观察的函数，按线程和函数筛选调用记录。" [
             "监控", ["api.monitor"], "api.monitor", "" ]
-        group "发送 HTTP 请求" "用 Web API 编辑 URL、发送请求并查看响应。" [
+        group "M2,5 L11,12 L2,19 V16 L7,12 L2,8 Z M12,17 H22 V19 H12 Z" "Web API" "编写 HTTP 请求，检查响应并回看发送历史。" [
             "请求", ["web.api"], "web.api", "" ]
+        arrange home.Bounds.Width
+        cards.SizeChanged.Add(fun e ->
+            if (e.NewSize.Width >= 740.) <> (cards.ColumnDefinitions.Count = 3) then arrange e.NewSize.Width)
+        home.Children.Add cards
         home.Children.Add homeMessage
-        home.Children.Add(TextBlock(Text = $"MyDebugTools {Updates.current} · Windows x64"))
-        home.Children.Add updates.Check
+        home.Children.Add versionBar
+        if manager.Children.Count > 0 then buildManager()
+        for page in pages do
+            if not (cache.ContainsKey page.Id) && workspace.NeedsMount page.Id then navigate page.Id
+        current <- destination
+        navigate (if pages |> List.exists (fun p -> p.Id = current) then current else "core.manager")
+
+    and buildManager () =
         manager.Children.Clear()
         let addButton (parent: Panel) title run =
             parent.Children.Add(button title run |> VirtualDom.create)
-        manager.Children.Add(TextBlock(Text = "插件管理", FontSize = 24.))
+        manager.Children.Add(WorkspaceUi.title "插件管理")
         let devPanel = StackPanel(Spacing = 4.)
         let devStatus = TextBlock(TextWrapping = Media.TextWrapping.Wrap)
         let switch = CheckBox(Content = "插件开发模式", IsChecked = Nullable developer.Enabled)
@@ -380,7 +424,6 @@ type MainWindow() as window =
             } |> ignore)
         showDeveloper()
         for c in [switch :> Control; copy; devStatus] do devPanel.Children.Add c
-        manager.Children.Add devPanel
         let tools = WrapPanel()
         addButton tools "关联开发目录…" (fun () ->
             task {
@@ -447,24 +490,11 @@ type MainWindow() as window =
         manager.Children.Add folderInput
         addButton manager "添加目录" (fun () -> addDirectory folderInput.Text)
         manager.Children.Add(Expander(Header = "卸载诊断", Content = checks))
+        manager.Children.Add(WorkspaceUi.section "插件开发")
+        manager.Children.Add(WorkspaceUi.surface devPanel)
         renderRows()
-        for page in pages do
-            if not (cache.ContainsKey page.Id) && workspace.NeedsMount page.Id then navigate page.Id
-        current <- destination
-        navigate (if pages |> List.exists (fun p -> p.Id = current) then current else "core.manager")
-
     and renderRows () =
         rows.Children.Clear()
-        let wide = window.ClientSize.Width >= 760.
-        let columns = if wide then "2*,1.6*,*,*,*,2*" else "2*,*,2*"
-        let field (grid: Grid) col (control: Control) =
-            Grid.SetColumn(control, col)
-            grid.Children.Add control
-        let grid () = Grid(ColumnDefinitions = ColumnDefinitions(columns), ColumnSpacing = 8.)
-        let heading = grid()
-        let titles = if wide then ["名称"; "界面 / 扩展"; "来源"; "版本"; "状态"; "操作"] else ["名称"; "状态"; "操作"]
-        titles |> List.iteri (fun i s -> field heading i (TextBlock(Text = s)))
-        rows.Children.Add heading
         let query = string filter.Text
         let plugins = host.Plugins
         let relations (p: Plugin) =
@@ -476,6 +506,7 @@ type MainWindow() as window =
         let matches (p: Plugin) =
             p.Title.Contains(query, StringComparison.OrdinalIgnoreCase) || p.Id.Contains(query, StringComparison.OrdinalIgnoreCase)
         rows.Children.Add(TextBlock(Text = $"共 {plugins.Length} 个插件"))
+        let mutable visibleRows = 0
         for plugin in plugins do
             let info = relations plugin
             let pages, targets = defaultArg info ([], [])
@@ -485,7 +516,7 @@ type MainWindow() as window =
                         for target, title in relations child |> Option.map snd |> Option.defaultValue [] do
                             if target = page then yield page, child, title ]
             if matches plugin || (flat.IsChecked <> Nullable true && children |> List.exists (fun (_, c, _) -> matches c)) then
-                let row = grid()
+                let card = StackPanel(Spacing = 8.)
                 let enabled = host.Enabled plugin.Id
                 let source = if catalog.IsTemporary plugin.Id then "临时开发目录" elif plugin.Core then "随附核心" else catalog.Source plugin.Id
                 let state = if plugin.Core then "固定加载" elif enabled then "已启用" else "已停用"
@@ -495,38 +526,37 @@ type MainWindow() as window =
                 let version = temporaryRow |> Option.map _.Version |> Option.defaultValue (catalog.Version plugin.Id)
                 let details = TextBox(IsReadOnly = true, TextWrapping = Media.TextWrapping.Wrap,
                                       Text = $"{plugin.Id} · {source} · 版本 {version}\n{path}")
-                let detailPanel = StackPanel(Spacing = 4.)
+                AutomationProperties.SetName(details, plugin.Id + " 详细信息")
+                let detailPanel = StackPanel(Spacing = 6.)
                 detailPanel.Children.Add details
                 if info.IsNone then detailPanel.Children.Add(TextBlock(Text = "关系待识别"))
-                let expanded = query <> "" && not (matches plugin)
+                let expanded = expandedPlugins.Contains plugin.Id || (query <> "" && not (matches plugin))
                 let pageTitle id =
                     host.Pages |> List.tryFind (fun p -> p.Id = id) |> Option.map _.Title
                     |> Option.defaultValue (if id = plugin.Id then plugin.Title else id)
                 for page in pages do
                     let links = children |> List.filter (fun (id, _, _) -> id = page)
-                    if links.IsEmpty || flat.IsChecked = Nullable true then
-                        detailPanel.Children.Add(TextBlock(Text = $"提供界面 · {pageTitle page} · {page}"))
-                    else
-                        let references = StackPanel(Spacing = 4.)
+                    detailPanel.Children.Add(TextBlock(Text = $"提供界面 · {pageTitle page} · {page}", TextWrapping = Media.TextWrapping.Wrap))
+                    if flat.IsChecked <> Nullable true then
                         for _, child, title in links do
-                            addAction references $"{child.Title} · {title}" (fun () -> flat.IsChecked <- Nullable true; filter.Text <- child.Id)
-                        detailPanel.Children.Add(Expander(Header = $"提供界面 · {pageTitle page} · {page}", Content = references, IsExpanded = expanded))
+                            addAction detailPanel $"{child.Title} · {title}" (fun () -> flat.IsChecked <- Nullable true; filter.Text <- child.Id)
                 for target, title in targets do detailPanel.Children.Add(TextBlock(Text = $"{title} → {target}", TextWrapping = Media.TextWrapping.Wrap))
-                field row 0 (Expander(Header = name, Content = detailPanel, IsExpanded = expanded))
-                if wide then
-                    let summary = (pages |> List.map pageTitle) @ (targets |> List.map snd) |> List.distinct |> String.concat "、"
-                    field row 1 (TextBlock(Text = (if info.IsNone then "待识别" else summary), TextWrapping = Media.TextWrapping.Wrap))
-                    field row 2 (TextBlock(Text = source))
-                    field row 3 (TextBlock(Text = version))
-                field row (if wide then 4 else 1) (TextBlock(Text = state))
+                let identity = StackPanel(Spacing = 3.)
+                identity.Children.Add(WorkspaceUi.section name)
+                identity.Children.Add(TextBlock(Text = $"{state}  ·  {source}", TextWrapping = Media.TextWrapping.Wrap))
                 let commands = WrapPanel()
                 if catalog.IsTemporary plugin.Id then
                     commands.Children.Add(TextBlock(Text = "通过 MCP 管理临时版"))
                 elif not plugin.Core then
                     let verb = if enabled then "停用" else "启用"
-                    addAction commands $"{verb} {plugin.Title}" (fun () -> change plugin.Id false)
+                    let command caption reload =
+                        let action = Button(Content = caption)
+                        AutomationProperties.SetName(action, $"{caption} {plugin.Title}")
+                        action.Click.Add(fun _ -> change plugin.Id reload)
+                        commands.Children.Add action
+                    command verb false
                     if enabled && (catalog.Directory plugin.Id).IsSome then
-                        addAction commands $"重新加载 {plugin.Title}" (fun () -> change plugin.Id true)
+                        command "重新加载" true
                 if source.StartsWith("外部") && not (catalog.IsTemporary plugin.Id) then
                     let package = catalog.Package plugin.Id
                     let verb =
@@ -563,8 +593,27 @@ type MainWindow() as window =
                                 managerDiagnostic.Show("插件管理", verb, plugin.Id, e.Message)
                             refresh()
                         } |> ignore)
-                field row (if wide then 5 else 2) commands
-                rows.Children.Add row
+                let toggle = Primitives.ToggleButton(Content = "详情", IsChecked = Nullable expanded)
+                AutomationProperties.SetName(toggle, name + "详情")
+                detailPanel.IsVisible <- expanded
+                toggle.IsCheckedChanged.Add(fun _ ->
+                    let visible = toggle.IsChecked = Nullable true
+                    if visible then expandedPlugins.Add plugin.Id |> ignore else expandedPlugins.Remove plugin.Id |> ignore
+                    detailPanel.IsVisible <- visible)
+                commands.Children.Add toggle
+                let header = Grid(ColumnDefinitions = ColumnDefinitions("*,Auto"), RowDefinitions = RowDefinitions("Auto,Auto"), ColumnSpacing = 12.)
+                Grid.SetColumn(commands, 1)
+                header.Children.Add identity
+                header.Children.Add commands
+                header.SizeChanged.Add(fun e ->
+                    let compact = e.NewSize.Width < 560.
+                    Grid.SetColumn(commands, if compact then 0 else 1)
+                    Grid.SetRow(commands, if compact then 1 else 0)
+                    header.RowSpacing <- if compact then 8. else 0.)
+                card.Children.Add header
+                card.Children.Add detailPanel
+                visibleRows <- visibleRows + 1
+                rows.Children.Add(WorkspaceUi.surface card)
                 match notices.TryGetValue plugin.Id with
                 | true, notice -> rows.Children.Add(TextBlock(Text = $"{plugin.Title} · {notice}", TextWrapping = Media.TextWrapping.Wrap))
                 | _ -> ()
@@ -574,10 +623,14 @@ type MainWindow() as window =
                     report.Show("插件管理", "匹配扩展契约", plugin.Id, reason)
                     rows.Children.Add report.Control
 
+        if visibleRows = 0 then rows.Children.Add(TextBlock(Text = "没有匹配的插件。请更换名称或插件 ID。"))
+
     and addAction (panel: Panel) label run =
         panel.Children.Add(button label run |> VirtualDom.create)
 
     do
+        use iconStream = Avalonia.Platform.AssetLoader.Open(Uri("avares://MyDebugTools/Assets/MyDebugTools.ico"))
+        window.Icon <- WindowIcon(iconStream)
         let corePage description (page: Page) =
             host.Add {
                 Id = page.Id; Title = page.Title; Core = true
@@ -589,7 +642,7 @@ type MainWindow() as window =
             for page, item in Seq.zip host.Pages (views.Items |> Seq.cast<MenuItem>) do item.IsChecked <- workspace.IsOpen page.Id)
         pageArea.Focusable <- true
         corePage "打开调试工具并查看宿主更新" { Id = "core.home"; Title = "首页"; Create = fun () -> ScrollViewer(Content = home) }
-        corePage "管理已安装插件、本地开发目录和 MCP 连接" { Id = "core.manager"; Title = "插件管理"; Create = fun () -> ScrollViewer(Content = manager) }
+        corePage "管理已安装插件、本地开发目录和 MCP 连接" { Id = "core.manager"; Title = "插件管理"; Create = fun () -> buildManager(); ScrollViewer(Content = manager) }
         corePage "选择 DLL 文件或进程作为当前调试目标" { Id = "core.targets"; Title = "调试目标"; Create = targets window host openTask }
         host.Add { Id = "dll.debugger"; Title = "DLL 工作台"; Core = false; Create = fun () -> DllWorkbench.plugin window host dllRequests.Publish }
         host.Add { Id = "sample.workbench"; Title = "工作台"; Core = false; Create = fun () -> Workbench() }
@@ -606,8 +659,16 @@ type MainWindow() as window =
         ]
         feedback.Text <- String.concat Environment.NewLine startupMessages
         let layout = DockPanel()
-        DockPanel.SetDock(menu, Dock.Top)
-        layout.Children.Add menu
+        let navigation = DockPanel(LastChildFill = true)
+        let brand = TextBlock(Text = "MyDebugTools", FontWeight = Media.FontWeight.SemiBold,
+                              VerticalAlignment = VerticalAlignment.Center, Margin = Thickness(16., 0., 18., 0.))
+        DockPanel.SetDock(brand, Dock.Left)
+        navigation.Children.Add brand
+        navigation.Children.Add menu
+        brand.IsVisible <- window.Width >= 840.
+        navigation.SizeChanged.Add(fun e -> brand.IsVisible <- e.NewSize.Width >= 840.)
+        DockPanel.SetDock(navigation, Dock.Top)
+        layout.Children.Add navigation
         DockPanel.SetDock(actionsMenu, Dock.Top)
         layout.Children.Add actionsMenu
         DockPanel.SetDock(actionResult, Dock.Bottom)
@@ -629,7 +690,7 @@ type MainWindow() as window =
         window.KeyDown.Add(fun e ->
             if e.Key = Input.Key.Home && e.KeyModifiers = Input.KeyModifiers.Alt then
                 navigate "core.home"
-                home.Children |> Seq.tryPick (function :? WrapPanel as p when p.Children.Count > 0 -> Some p.Children[0] | _ -> None)
+                homeFirstAction
                 |> Option.iter (fun c -> c.Focus() |> ignore)
                 e.Handled <- true)
         window.Closing.Add(fun e ->
@@ -653,6 +714,7 @@ type MainWindow() as window =
             catalog.CheckUnloads() |> ignore)
         AutomationProperties.SetName(folderInput, "本地插件编译目录")
         AutomationProperties.SetName(filter, "查找插件")
+
         flat.IsCheckedChanged.Add(fun _ -> renderRows())
         filter.TextChanged.Add(fun _ -> renderRows())
         window.SizeChanged.Add(fun e ->
@@ -663,9 +725,14 @@ type MainWindow() as window =
                     try host.Enable id with e -> feedback.Text <- e.Message
             let lookup id =
                 host.Pages |> List.tryFind (fun p -> p.Id = id) |> Option.map (fun page ->
-                    let control = page.Create()
-                    cache[id] <- control
-                    page.Title, control)
+                    let slot = Border()
+                    slot.AttachedToVisualTree.Add(fun _ ->
+                        if isNull slot.Child then
+                            try slot.Child <- page.Create()
+                            with e ->
+                                slot.Child <- TextBlock(Text = $"无法打开{page.Title} · {e.Message}", TextWrapping = Media.TextWrapping.Wrap))
+                    cache[id] <- slot
+                    page.Title, (slot :> Control))
             current <- workspace.Restore(enable, lookup) |> Option.defaultValue current
         with e -> feedback.Text <- $"布局无法恢复，已使用默认工作区。{e.Message}"
         refresh()

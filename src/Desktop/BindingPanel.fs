@@ -52,14 +52,18 @@ type Panel(clipboard: IClipboard, storage: IStorageProvider, image: unit -> DllI
     do
         Avalonia.Automation.AutomationProperties.SetName(preview, "生成代码")
         Avalonia.Automation.AutomationProperties.SetName(format, "代码格式")
-        root.Children.Add(TextBlock(Text = "生成互操作代码", FontSize = 18.))
-        root.Children.Add format
-        root.Children.Add mode
+        root.Children.Add(MyDebugTools.Contracts.WorkspaceUi.section "生成互操作代码")
+        let selectors = WrapPanel()
+        format.Margin <- Avalonia.Thickness(0., 0., 8., 4.)
+        selectors.Children.Add format
+        selectors.Children.Add mode
+        root.Children.Add selectors
         mode.SelectionChanged.Add(fun _ -> choices.IsVisible <- mode.SelectedIndex = 1)
         choices.IsVisible <- false
         root.Children.Add choices
         let actions = WrapPanel()
         let update = Button(Content = "预览代码")
+        preview.FontFamily <- Avalonia.Media.FontFamily("Consolas")
         update.Click.Add(fun _ ->
             try generate()
             with e ->
