@@ -140,7 +140,8 @@ type MainWindow() as window =
         handlers.Clear()
         menu.Items.Clear()
     let actionResult = TextBlock(Margin = Thickness(24., 0., 24., 8.))
-    let workspace = Workspace(window)
+    let protocols = MyDebugTools.Devices.Builtins.protocols
+    let workspace = Workspace(window, protocols |> Array.map _.Id)
     let pageArea = workspace.Control
     let views = ShellMenuItem("视图")
     let toolMenu = ShellMenuItem("工具")
@@ -527,7 +528,9 @@ type MainWindow() as window =
         let relations (p: Plugin) =
             catalog.Relations p.Id |> Option.orElseWith (fun () ->
                 match p.Id with
-                | "sample.workbench" | "dll.debugger" -> Some ([p.Id], [])
+                | "sample.workbench" | "dll.debugger" | "devices" -> Some ([p.Id], [])
+                | id when protocols |> Array.exists (fun protocol -> protocol.Id=id) ->
+                    Some ([], ["devices",p.Title+"（模拟协议）"])
                 | "sample.actions" -> Some ([], ["sample.workbench", "选中项与摘要（菜单）"])
                 | _ -> None)
         let matches (p: Plugin) =
@@ -566,7 +569,16 @@ type MainWindow() as window =
                     detailPanel.Children.Add(TextBlock(Text = $"提供界面 · {pageTitle page} · {page}", TextWrapping = Media.TextWrapping.Wrap))
                     if flat.IsChecked <> Nullable true then
                         for _, child, title in links do
-                            addAction detailPanel $"{child.Title} · {title}" (fun () -> flat.IsChecked <- Nullable true; filter.Text <- child.Id)
+                            if not (catalog.IsTemporary child.Id) && (protocols |> Array.exists (fun p -> p.Id=child.Id)) then
+                                let line = StackPanel(Orientation=Orientation.Horizontal,Spacing=12.)
+                                let toggle = ToggleSwitch(IsChecked=Nullable(host.Enabled child.Id),OnContent="已启用",OffContent="已停用")
+                                AutomationProperties.SetName(toggle,child.Title+"协议开关")
+                                toggle.IsCheckedChanged.Add(fun _ -> change child.Id false)
+                                line.Children.Add(TextBlock(Text=child.Title,Width=96.,VerticalAlignment=VerticalAlignment.Center))
+                                line.Children.Add toggle
+                                detailPanel.Children.Add line
+                            else
+                                addAction detailPanel $"{child.Title} · {title}" (fun () -> flat.IsChecked <- Nullable true; filter.Text <- child.Id)
                 for target, title in targets do detailPanel.Children.Add(TextBlock(Text = $"{title} → {target}", TextWrapping = Media.TextWrapping.Wrap))
                 let identity = StackPanel(Spacing = 3.)
                 identity.Children.Add(WorkspaceUi.section name)
@@ -675,6 +687,9 @@ type MainWindow() as window =
         host.Add { Id = "sample.workbench"; Title = "工作台"; Core = false; Create = fun () -> Workbench() }
         host.Add { Id = "sample.actions"; Title = "工作台扩展"; Core = false; Create = fun () -> WorkbenchActions() }
         host.Add { Id = "devices"; Title = "模拟设备"; Core = false; Create = fun () -> MyDebugTools.Devices.Plugin() }
+        for protocol in protocols do
+            host.Add { Id=protocol.Id; Title=protocol.Title; Core=false
+                       Create=fun () -> MyDebugTools.Devices.Builtins.plugin protocol }
         let startupMessages = [
             try catalog.AddBundled(Path.Combine(AppContext.BaseDirectory, "plugins", "DllDependencies"))
             with e -> yield $"DLL 依赖：{e.Message}"

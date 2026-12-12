@@ -58,7 +58,7 @@ module Ui =
 
 open Ui
 
-type LogView(d:Device,report) =
+type LogView(d:Device,report,toggleLogs) =
     let rows = Collections.ObjectModel.ObservableCollection<string>()
     let view = ListBox(ItemsSource=rows,FontFamily=FontFamily("Consolas"))
     let count = TextBlock(VerticalAlignment=VerticalAlignment.Center)
@@ -69,15 +69,19 @@ type LogView(d:Device,report) =
     let pause = Button(Content="暂停跟随")
     let export = button "导出日志" (fun () -> saveFile view "device-log.txt" d.ExportLog report |> ignore)
     let clear = button "清空日志" d.ClearLog
+    let collapse = button "收起日志" toggleLogs
+    let commands = row [display;pause;export;clear]
     let panel =
-        let commands = row [display;pause;export;clear]
+        collapse.FontSize <- 12.
+        collapse.Padding <- Thickness(6.,3.)
+        collapse.MinHeight <- 24.
         for item in commands.Children do
             let b = item :?> Button
             b.FontSize <- 12.
             b.Padding <- Thickness(6.,3.)
             b.MinHeight <- 24.
             b.Margin <- Thickness(0.,0.,5.,3.)
-        dock (row [title "设备日志";count;commands]) view
+        dock (row [collapse;title "设备日志";count;commands]) view
     let update () =
         let revision,dropped = d.LogVersion
         if last <> revision then
@@ -101,6 +105,10 @@ type LogView(d:Device,report) =
             follow <- not follow
             pause.Content <- if follow then "暂停跟随" else "恢复跟随"
             if follow && rows.Count>0 then view.ScrollIntoView(rows.Count-1))
+    member _.Collapse folded =
+        view.IsVisible <- not folded
+        commands.IsVisible <- not folded
+        collapse.Content <- if folded then "展开日志" else "收起日志"
     member _.Panel = panel
     member _.Update() = update()
 
@@ -119,24 +127,68 @@ type DevicePage(fleet: Fleet) =
     let list = StackPanel(Spacing=6.)
     let body = Grid(ColumnDefinitions=ColumnDefinitions("250,6,*"))
     let split = Grid(RowDefinitions=RowDefinitions("*,6,158"))
-    let editor = ContentControl(HorizontalContentAlignment=HorizontalAlignment.Stretch)
+    let editor = ContentControl(HorizontalContentAlignment=HorizontalAlignment.Stretch, VerticalContentAlignment=VerticalAlignment.Stretch)
+    let vertical = GridSplitter(Width=6., ResizeDirection=GridResizeDirection.Columns)
+    let horizontal = GridSplitter(Height=6., ResizeDirection=GridResizeDirection.Rows)
+    let deviceList = ScrollViewer(Content=list)
+    let mutable folded = false
+    let mutable previousHeight = split.RowDefinitions[2].Height
+    let setFolded hide =
+        let logs = split.RowDefinitions[2]
+        if not folded then previousHeight <- logs.Height
+        folded <- hide
+        horizontal.IsVisible <- not folded
+        logs.MinHeight <- if folded then 0. else 90.
+        logs.Height <- if folded then GridLength.Auto else previousHeight
+        for view in logViews.Values do view.Collapse folded
+    let expand enabled =
+        Grid.SetColumn(split, if enabled then 0 else 2)
+        Grid.SetColumnSpan(split, if enabled then 3 else 1)
+        Grid.SetRowSpan(editor, if enabled then 3 else 1)
+        horizontal.IsVisible <- not enabled && not folded
+        for control in [deviceList :> Control;vertical;details] do
+            control.IsVisible <- not enabled
     let mutable current: Device option = None
     let mutable updateProtocols = ignore
     let mutable updateRows = ignore
     let notice = StackPanel(Spacing=6.)
     let toggle (d:Device) =
-        button "开启" (fun () ->
-            if d.Running then
-                task {
-                    try do! d.Close()
-                    with e -> status.Text <- e.Message
-                } |> ignore
-            else attempt d.Open)
+        let power = ToggleSwitch(OnContent=null,OffContent=null,MinWidth=0.,VerticalAlignment=VerticalAlignment.Center)
+        let mutable syncing = false
+        let update () =
+            syncing <- true
+            power.IsChecked <- Nullable (d.Running && d.State<>"关闭中")
+            power.IsEnabled <- d.State <> "关闭中"
+            AutomationProperties.SetName(power,(if d.Running then "关闭 " else "开启 ") + d.Name)
+            syncing <- false
+        power.IsCheckedChanged.Add(fun _ ->
+            if not syncing && power.IsChecked.GetValueOrDefault()<>d.Running then
+                if d.Running then
+                    power.IsEnabled <- false
+                    task {
+                        try do! d.Close()
+                        with e -> status.Text <- e.Message
+                        update()
+                        updateRows()
+                        refresh()
+                    } |> ignore
+                else
+                    attempt d.Open
+                    update()
+                    updateRows()
+                    refresh())
+        update()
+        power,update
     let saveLayout () =
         attempt (fun () ->
-            let size = [|body.ColumnDefinitions[0].ActualWidth; split.RowDefinitions[2].ActualHeight|]
+            let height = if folded then previousHeight.Value else split.RowDefinitions[2].Height.Value
+            let size = [|body.ColumnDefinitions[0].ActualWidth; height; if folded then 1. else 0.|]
             File.WriteAllText(fleet.LayoutFile, System.Text.Json.JsonSerializer.Serialize size))
+    let toggleLogs () =
+        setFolded (not folded)
+        saveLayout()
     let rec select device =
+        expand false
         current <- device
         notice.Children.Clear()
         status.Text <- ""
@@ -149,22 +201,44 @@ type DevicePage(fleet: Fleet) =
         list.Children.Clear()
         let updates = [
             for d in fleet.Devices do
-                let summary = TextBlock(TextWrapping=TextWrapping.Wrap)
+                let selected = current=Some d
+                let name = TextBlock(FontWeight=FontWeight.SemiBold,FontSize=15.,TextTrimming=TextTrimming.CharacterEllipsis)
+                let address = TextBlock(FontSize=12.,Opacity=0.8,TextTrimming=TextTrimming.CharacterEllipsis)
+                let state = TextBlock(FontSize=12.,TextWrapping=TextWrapping.Wrap)
+                let counts = TextBlock(FontSize=12.,Opacity=0.8)
+                let footer = Grid(ColumnDefinitions=ColumnDefinitions("*,Auto"),ColumnSpacing=6.)
+                Grid.SetColumn(counts,1)
+                footer.Children.Add state
+                footer.Children.Add counts
                 let pick = button "" (fun () -> select (Some d))
                 pick.HorizontalAlignment <- HorizontalAlignment.Stretch
-                pick.Content <- summary
-                let power = toggle d
+                pick.HorizontalContentAlignment <- HorizontalAlignment.Stretch
+                pick.Background <- Brushes.Transparent
+                pick.BorderThickness <- Thickness 0.
+                pick.Padding <- Thickness(10.,7.)
+                pick.Content <- stack [name;address;footer]
+                let power,update = toggle d
                 power.HorizontalAlignment <- HorizontalAlignment.Right
-                let line = Grid(ColumnDefinitions=ColumnDefinitions("*,Auto"),ColumnSpacing=4.)
-                Grid.SetColumn(power,1)
+                power.VerticalAlignment <- VerticalAlignment.Top
+                power.Margin <- Thickness(0.,2.,9.,0.)
+                name.Margin <- Thickness(0.,0.,48.,0.)
+                let line = Grid()
                 line.Children.Add pick
                 line.Children.Add power
-                list.Children.Add line
-                let marker = if current = Some d then "▸ " else ""
+                let color = if selected then "#1827AFA8" else "#12808080"
+                let outline = if selected then "#B027AFA8" else "#45808080"
+                list.Children.Add(Border(Child=line,CornerRadius=CornerRadius(7.),
+                                         BorderThickness=Thickness 1.,BorderBrush=SolidColorBrush(Color.Parse outline),
+                                         Background=SolidColorBrush(Color.Parse color)))
                 yield fun () ->
-                    summary.Text <- $"{marker}{d.Name}\n{d.Summary}\n{d.State} · 收 {d.Received} · 发 {d.Sent} 次"
-                    power.Content <- if d.Running then "关闭" else "开启"
-                    power.IsEnabled <- d.State <> "关闭中" ]
+                    name.Text <- d.Name
+                    if address.Text<>d.Summary then
+                        address.Text <- d.Summary
+                        ToolTip.SetTip(address,d.Summary)
+                    state.Text <- d.State
+                    counts.Text <- $"收 {d.Received}  ·  发 {d.Sent}"
+                    AutomationProperties.SetName(pick,$"{d.Name}，{d.Summary}，{d.State}")
+                    update() ]
         updateRows <- fun () -> for update in updates do update()
         updateRows()
     and show (d:Device) =
@@ -227,12 +301,42 @@ type DevicePage(fleet: Fleet) =
         AutomationProperties.SetName(picker,"模拟协议")
         picker.SelectedIndex <- protocols |> Array.tryFindIndex (fun (id,_) -> id=d.Get "Protocol") |> Option.defaultValue -1
         picker.PlaceholderText <- "协议不可用"
-        let protocolPanel = ContentControl()
+        let protocolPanel = ContentControl(HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch)
+        let fields = stack [
+            row [input "Name" "设备名称";choose "Mode" "通信方式" ["UDP";"串口";"TCP Client";"TCP Server"]]
+            connection
+            fieldError
+            row [TextBlock(Text="模拟协议",VerticalAlignment=VerticalAlignment.Center);picker] ]
+        let configure = Button(Content="通信与协议")
+        let enlarge = Button(Content="放大面板")
+        let power,refreshPower = toggle d
+        let content = ScrollViewer()
+        let focusPanel enabled =
+            expand enabled
+            power.IsVisible <- enabled
+            enlarge.Content <- if enabled then "恢复布局" else "放大面板"
+            content.Offset <- Vector.Zero
+        configure.Click.Add(fun _ ->
+            fields.IsVisible <- not fields.IsVisible
+            content.Offset <- Vector.Zero)
+        enlarge.Click.Add(fun _ ->
+            fields.IsVisible <- false
+            focusPanel deviceList.IsVisible)
+        let panelMode enabled =
+            if not folded && not (File.Exists fleet.LayoutFile) then
+                split.RowDefinitions[2].Height <- GridLength(if enabled then 100. else 158.)
+            fields.IsVisible <- not enabled
+            configure.IsVisible <- enabled
+            enlarge.IsVisible <- enabled
+            focusPanel false
         let displayPanel () =
+            panelMode false
             try
                 protocolPanel.Content <-
                     match d.Panel() with
-                    | Some panel -> panel
+                    | Some panel ->
+                        panelMode true
+                        panel
                     | None ->
                         let hint =
                             match d.Get "Protocol" with
@@ -255,11 +359,6 @@ type DevicePage(fleet: Fleet) =
                 displayPanel()
         picker.SelectionChanged.Add(fun _ ->
             if not updating && picker.SelectedIndex>=0 then attempt (fun () -> d.Set("Protocol",fst protocols[picker.SelectedIndex]); displayPanel()))
-        let fields = stack [
-            row [input "Name" "设备名称";choose "Mode" "通信方式" ["UDP";"串口";"TCP Client";"TCP Server"]]
-            connection
-            fieldError
-            row [TextBlock(Text="模拟协议",VerticalAlignment=VerticalAlignment.Center);picker] ]
         let state = TextBlock(VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap)
         let connections = TextBlock(TextWrapping=TextWrapping.Wrap)
         let copy = button "复制" (fun () -> attempt (fun () -> select (Some(fleet.Copy d))))
@@ -276,8 +375,9 @@ type DevicePage(fleet: Fleet) =
             notice.Children.Add(row [
                 TextBlock(Text= $"将关闭并删除 {d.Name} 的设置和日志")
                 button "确认删除" (fun () -> delete() |> ignore); button "取消" cancel ]))
-        if not (logViews.ContainsKey d) then logViews[d] <- LogView(d,fun msg -> status.Text <- msg)
+        if not (logViews.ContainsKey d) then logViews[d] <- LogView(d,(fun msg -> status.Text <- msg),toggleLogs)
         let log = logViews[d]
+        log.Collapse folded
         refresh <- fun () ->
             state.Text <- $"{d.Name}   ·   {d.State}   ·   收 {d.Received} · 发 {d.Sent} 次"
             connections.IsVisible <- d.Get "Mode"="TCP Server" && d.Running
@@ -286,10 +386,17 @@ type DevicePage(fleet: Fleet) =
                 connections.Text <- $"当前连接 {peers.Length}   " + (peers |> Array.map _.Address |> String.concat "   ·   ")
             if not d.Running then validate()
             fields.IsEnabled <- not d.Running
+            refreshPower()
             log.Update()
         refresh()
-        let header = row [state;copy;remove]
-        let content = ScrollViewer(Content=stack [connections;fields;protocolPanel])
+        let header = row [state;power;configure;enlarge;copy;remove]
+        let form = Grid(RowDefinitions=RowDefinitions("Auto,Auto,*"))
+        connections.Margin <- Thickness(0.,0.,0.,6.)
+        fields.Margin <- Thickness(0.,0.,0.,6.)
+        for control in [connections :> Control;fields;protocolPanel] do
+            Grid.SetRow(control,form.Children.Count)
+            form.Children.Add control
+        content.Content <- form
         editor.Content <- dock header content
         details.Content <- log.Panel
 
@@ -333,17 +440,18 @@ type DevicePage(fleet: Fleet) =
     let import = button "导入设置" (fun () -> importFile() |> ignore)
     let root = dock (stack [row [title "模拟设备"; create;import;export];notice;status]) body
     do
-        let vertical = GridSplitter(Width=6., ResizeDirection=GridResizeDirection.Columns)
-        let horizontal = GridSplitter(Height=6., ResizeDirection=GridResizeDirection.Rows)
         vertical.DragCompleted.Add(fun _ -> saveLayout())
         horizontal.DragCompleted.Add(fun _ -> saveLayout())
+        ToolTip.SetTip(horizontal,"拖动调整日志高度")
+        horizontal.Background <- SolidColorBrush(Color.Parse "#248899AA")
         if File.Exists fleet.LayoutFile then
             attempt (fun () ->
                 let sizes = System.Text.Json.JsonSerializer.Deserialize<float[]>(File.ReadAllText fleet.LayoutFile)
                 body.ColumnDefinitions[0].Width <- GridLength sizes[0]
-                split.RowDefinitions[2].Height <- GridLength sizes[1])
+                split.RowDefinitions[2].Height <- GridLength sizes[1]
+                if sizes.Length>2 && sizes[2]=1. then setFolded true)
         body.ColumnDefinitions[0].MinWidth <- 130.
-        split.RowDefinitions[2].MinHeight <- 90.
+        split.RowDefinitions[2].MinHeight <- if folded then 0. else 90.
         body.SizeChanged.Add(fun e -> body.ColumnDefinitions[0].MaxWidth <- max 130. (e.NewSize.Width*0.45))
         split.SizeChanged.Add(fun e -> split.RowDefinitions[2].MaxHeight <- max 90. (e.NewSize.Height*0.5))
         Grid.SetColumn(vertical,1)
@@ -353,7 +461,7 @@ type DevicePage(fleet: Fleet) =
         split.Children.Add editor
         split.Children.Add horizontal
         split.Children.Add details
-        body.Children.Add(ScrollViewer(Content=list))
+        body.Children.Add deviceList
         body.Children.Add vertical
         body.Children.Add split
         status.IsVisible <- false
@@ -387,7 +495,6 @@ module DeviceWorkspace =
                 for d in affected protocol do do! d.Close()
             }
         }
-        registry.Register Echo.definition
         reg.Page {Id="devices";Title="模拟设备";Create=fun () -> page.Value.Root}
         fleet
 

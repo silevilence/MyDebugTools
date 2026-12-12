@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <Compile Include="Tests.fs" />
+    <Compile Include="Modbus.fs" />
     <ProjectReference Include="../../src/Host/Host.fsproj" />
     <ProjectReference Include="../../samples/Temperature/Temperature.fsproj" />
     <ProjectReference Include="../../src/Devices/Devices.fsproj" />

@@ -41,7 +41,7 @@ function Check-Devices {
             [void](Result $pending)
             Invoke-Control '升温'
             [void](Wait-Element "$($round+20) °C" $label)
-            Invoke-Control '开启'
+            (Wait-DevicePower '开启' '测试温度计').Toggle()
             Check-Reading ($round+20)
             if ($round -eq 1) {
                 $pending = Send-Tool 'uninstall_temporary' @{id='example.temperature'}
@@ -80,8 +80,8 @@ function Check-DeviceRestart {
     (Wait-Element '设备名称' $edit).GetCurrentPattern($value).SetValue('重启试验')
     (Wait-Element '本地端口' $edit).GetCurrentPattern($value).SetValue([string]$endpoint.Port)
     Start-Sleep -Milliseconds 300
-    Invoke-Control '开启'
-    [void](Wait-Element '关闭' $button)
+    (Wait-DevicePower '开启' '重启试验').Toggle()
+    [void](Wait-DevicePower '关闭' '重启试验')
     $peer = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
     try {
         [void]$peer.Send([byte[]]@(0,255),2,$endpoint)
@@ -99,17 +99,17 @@ function Check-DeviceRestart {
         Snapshot 'devices-small'
         Resize-TestWindow 1020 680
         Invoke-Control '复制'
-        [void](Wait-Element '开启' $button)
+        [void](Wait-DevicePower '开启' '重启试验 副本')
         Invoke-Control '删除'
         Invoke-Control '确认删除'
-        [void](Wait-Element '关闭' $button)
+        [void](Wait-DevicePower '关闭' '重启试验')
         Start-Sleep -Milliseconds 350
         $errors = $appProcess.StandardError.ReadToEndAsync()
         $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         if (!$appProcess.WaitForExit(10000)) {throw "Desktop did not close, responding=$($appProcess.Responding)"}
         if ($appProcess.ExitCode) {throw $errors.Result}
         Start-Desktop
-        [void](Wait-Element '开启' $button)
+        [void](Wait-DevicePower '开启' '重启试验')
         if ((Wait-Element '设备名称' $edit).GetCurrentPattern($value).Current.Value -ne '重启试验') {throw 'Device name lost'}
         if ((Wait-Element '本地端口' $edit).GetCurrentPattern($value).Current.Value -ne $endpoint.Port) {throw 'Port lost'}
         [void](Wait-Element '0/2000 条 · 已淘汰 0' $label)

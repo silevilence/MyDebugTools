@@ -106,7 +106,7 @@ function Check-DesktopUx {
     }
     if (!$reference) { throw 'Filtered extension does not show its provider and page' }
     $reference.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-    [void](Wait-Element '共 9 个插件' $label)
+    [void](Wait-Element '共 12 个插件' $label)
     Invoke-Control '首页' $menuItem
     Invoke-Control '启用并打开请求'
     (Wait-Element 'URL' $edit).GetCurrentPattern($value).SetValue('http://localhost/draft')

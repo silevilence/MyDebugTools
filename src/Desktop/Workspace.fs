@@ -21,9 +21,9 @@ type SavedWindow = { X: float; Y: float; Width: float; Height: float; Root: Save
 [<CLIMutable>]
 type PanelPosition = { Group: string; Index: int; Side: string; Proportion: float; Bounds: float array }
 [<CLIMutable>]
-type SavedWorkspace = { Positions: Dictionary<string, PanelPosition>; Enabled: string array; Active: string; Layout: SavedPane; Windows: SavedWindow array }
+type SavedWorkspace = { Positions: Dictionary<string, PanelPosition>; Enabled: string array; KnownDefaults: string array; Active: string; Layout: SavedPane; Windows: SavedWindow array }
 
-type Workspace(window: Window) =
+type Workspace(window: Window, defaultEnabled: string array) =
     let factory = Factory()
     let mutable center = DocumentDock(Id = "workspace.documents", IsCollapsable = false)
     let mutable root = RootDock(Id = "workspace.root", IsCollapsable = false)
@@ -127,7 +127,7 @@ type Workspace(window: Window) =
         let windows = [| if root.Windows <> null then
                              for w in root.Windows do
                                  yield { X = w.X; Y = w.Y; Width = w.Width; Height = w.Height; Root = snapshot w.Layout } |]
-        let saved = { Positions = positions; Enabled = enabled; Active = active; Layout = snapshot root; Windows = windows }
+        let saved = { Positions = positions; Enabled = enabled; KnownDefaults = defaultEnabled; Active = active; Layout = snapshot root; Windows = windows }
         Directory.CreateDirectory(Path.GetDirectoryName file) |> ignore
         let temp = file + "." + Guid.NewGuid().ToString("N")
         try
@@ -137,7 +137,10 @@ type Workspace(window: Window) =
             if File.Exists temp then File.Delete temp
 
     member _.Restore(enable: string -> unit, lookup: string -> (string * Control) option) =
-        if not (File.Exists file) then None else
+        if not (File.Exists file) then
+            Array.iter enable defaultEnabled
+            None
+        else
         let saved = JsonSerializer.Deserialize<SavedWorkspace>(File.ReadAllText file)
         let rec rebuild (s: SavedPane) : IDockable =
             let item : IDockable =
@@ -174,6 +177,10 @@ type Workspace(window: Window) =
         let main = items |> Array.find (fun d -> d.Id = "workspace.documents") :?> DocumentDock
         if not (isNull saved.Positions) then
             for KeyValue(id, pos) in saved.Positions do positions[id] <- pos
+        // Apply each new default once, preserving explicit opt-outs on subsequent launches.
+        let known = if isNull saved.KnownDefaults then [||] else saved.KnownDefaults
+        for id in defaultEnabled do
+            if not (Array.contains id known) then enable id
         for id in saved.Enabled do enable id
         factory.InitLayout restored
         for node in items do

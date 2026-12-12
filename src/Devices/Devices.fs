@@ -249,7 +249,9 @@ type DeviceFile = { Version:int; Devices:Settings array }
 type ImportItem = { Name:string; Description:string; Data:Settings; Valid:bool }
 
 type Fleet(path: string, ?protocols:unit -> SimulationProtocol array, ?owner:string -> string option) =
-    let available = defaultArg protocols (fun () -> [|Echo.definition|])
+    let available = defaultArg protocols (fun () -> Array.copy Builtins.protocols)
+    let ownership = defaultArg owner (fun id ->
+        if protocols.IsNone && Builtins.protocols |> Array.exists (fun p -> p.Id=id) then Some id else None)
     let items =
         if File.Exists path then JsonSerializer.Deserialize<ResizeArray<Settings>>(File.ReadAllText path)
         else ResizeArray()
@@ -263,7 +265,12 @@ type Fleet(path: string, ?protocols:unit -> SimulationProtocol array, ?owner:str
         for d in devices do
             if d.Binding |> Option.exists resource.Overlaps then
                 invalidOp $"{d.Summary} 正由 {d.Name} 使用，请先关闭或更换配置"
-    let make data = Device(data,save,check,available,defaultArg owner (fun _ -> None))
+    let make (data:Settings) =
+        // Early versions registered both protocols on the device page's own plugin.
+        for p in Builtins.protocols do
+            let key = "Owner:"+p.Id
+            if Config.get data key="devices" then data[key] <- p.Id
+        Device(data,save,check,available,ownership)
     do for item in items do devices.Add(make item)
     member _.Protocols = available()
     member _.Export(selected:Device array) =
