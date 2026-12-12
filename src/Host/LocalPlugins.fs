@@ -525,13 +525,19 @@ type LocalPlugins(host: Host, settingsFile: string) =
         | true, folder ->
             let! snapshot = Task.Run(fun () -> copyOutput allocateNormal folder id)
             let mutable transferred = false
+            let previous = activeImage id
             try
                 detach()
-                host.Enable(id, fun registry ->
-                    transferred <- true
-                    activate snapshot registry)
-                manifests[id] <- snapshot.Manifest
+                try
+                    host.Enable(id, fun registry ->
+                        transferred <- true
+                        activate snapshot registry)
+                    manifests[id] <- snapshot.Manifest
+                with e ->
+                    if previous.IsSome && not (host.Enabled id) then enableImage id previous
+                    raise e
             finally
+                release previous
                 if not transferred then snapshot.Release()
         | _ ->
             detach()

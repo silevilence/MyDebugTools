@@ -180,7 +180,7 @@ type MainWindow() as window =
         return! dialog.ShowDialog<bool>(window)
     }
 
-    let continueChange id verb = task {
+    let confirmMonitor id verb = task {
         match host.Monitor id with
         | Some session ->
             match session.Target() with
@@ -190,6 +190,31 @@ type MainWindow() as window =
                 return stop
             | None -> return true
         | None -> return true
+    }
+
+    let continueChange id verb = task {
+        let devices = host.AffectedDevices id
+        let! approved = task {
+            if devices.Length=0 then return true
+            else
+                let dialog = Window(Title="关闭模拟设备并"+verb, Width=480., SizeToContent=SizeToContent.Height,
+                                    WindowStartupLocation=WindowStartupLocation.CenterOwner)
+                let panel = StackPanel(Margin=Thickness 18.,Spacing=12.)
+                panel.Children.Add(TextBlock(Text="以下模拟设备将断开通信，设置和日志保留。"))
+                let names = TextBlock(Text=String.concat Environment.NewLine devices,TextWrapping=Media.TextWrapping.Wrap)
+                panel.Children.Add(ScrollViewer(Content=names,MaxHeight=260.))
+                for caption,result in ["取消，继续运行",false; "关闭设备并"+verb,true] do
+                    let button = Button(Content=caption)
+                    button.Click.Add(fun _ -> dialog.Close result)
+                    panel.Children.Add button
+                dialog.Content <- panel
+                return! dialog.ShowDialog<bool>(window)
+        }
+        if not approved then return false
+        else
+            let! proceed = confirmMonitor id verb
+            if proceed then do! host.StopDevices id
+            return proceed
     }
 
     let confirmTemporary id directory =

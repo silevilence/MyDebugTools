@@ -59,3 +59,29 @@ let ``DLL tab follows its owner's activation`` () =
     host.Enable "provider"
     Assert.Same(tab, Assert.Single(mounted()))
     Assert.Empty(host.Mismatches "deps")
+
+[<Fact>]
+let ``protocol reload protects only running devices of the selected owner`` () = task {
+    use host = new Host()
+    let mutable running = true
+    let register id activate =
+        host.Add {Id=id;Title=id;Core=false;Create=fun () -> { new IDesktopPlugin with member _.Activate reg = activate reg (reg :?> IProtocolRegistry) } }
+        host.Enable id
+    register "page" (fun reg protocols ->
+        reg.Page {Id="devices";Title="设备";Create=fun () -> failwith "UI only"}
+        protocols.Publish {
+            PageId="devices";PointId="protocol";Version=1;Changed=ignore
+            Affected=fun p -> if running && (p=None || p=Some "meter") then [|"仪表 A"|] else [||]
+            StopDevices=fun _ -> running <- false; System.Threading.Tasks.Task.CompletedTask
+        })
+    register "plugin" (fun _ protocols ->
+        protocols.Register {PageId="devices";PointId="protocol";Id="meter";Title="Meter"
+                            MinVersion=1;MaxVersion=1;Create=fun _ -> failwith "not needed"})
+    Assert.Empty(host.AffectedDevices "other")
+    Assert.Equal("仪表 A",Assert.Single(host.AffectedDevices "plugin"))
+    Assert.Throws<System.InvalidOperationException>(fun () -> host.Disable "plugin") |> ignore
+    do! host.StopDevices "plugin"
+    host.Disable "plugin"
+    Assert.True(host.Enabled "page")
+    Assert.Empty(host.AffectedDevices "page")
+}

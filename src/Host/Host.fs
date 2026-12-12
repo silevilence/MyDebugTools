@@ -224,7 +224,25 @@ type Host() =
         plugins.Add plugin
         if plugin.Core then this.Enable plugin.Id
 
+    member private _.DeviceScopes id = [
+        for provider,point in protocolPoints.Values do
+            if provider=id then yield point,None
+            else
+                for owner,p in protocols do
+                    if owner=id && p.PageId=point.PageId && p.PointId=point.PointId then
+                        yield point,Some p.Id
+    ]
+
+    member this.AffectedDevices id =
+        [| for point,scope in this.DeviceScopes id do yield! point.Affected scope |]
+
+    member this.StopDevices id = task {
+        for point,scope in this.DeviceScopes id do
+            if (point.Affected scope).Length>0 then do! point.StopDevices scope
+    }
+
     member this.Disable(id) =
+        if (this.AffectedDevices id).Length>0 then invalidOp "请先关闭受影响的模拟设备"
         if this.Monitor id |> Option.bind (fun session -> session.Target()) |> Option.isSome then
             invalidOp "请先结束监控会话"
         if plugins |> Seq.exists (fun p -> p.Id = id && p.Core) then invalidOp "核心插件必须保持启用"

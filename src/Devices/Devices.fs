@@ -201,7 +201,11 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
                 channel <- None
                 let failed = not stop.IsCancellationRequested
                 stop.Cancel()
-                do! instance.Stop()
+                try do! instance.Stop()
+                with e ->
+                    state <- "停止协议失败 · "+e.Message
+                    log "错误" state [||]
+                    return raise e
                 if failed then
                     active <- None
                     stop.Dispose()
@@ -218,6 +222,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             state <- "关闭中"
             stop.Cancel()
             do! worker
+            worker <- Task.CompletedTask
             active <- None
             stop.Dispose()
             state <- "已关闭"

@@ -325,13 +325,18 @@ type Plugin() =
             reg.Own fleet
             PageDocumentation.describe reg "devices" "配置并运行模拟设备，查看通信日志"
             let page = lazy (DevicePage(fleet))
+            let affected protocol =
+                fleet.Devices |> Array.filter (fun d ->
+                    d.Running && (protocol |> Option.forall (fun id -> d.Get "Protocol"=id)))
             registry.Publish {
                 PageId="devices";PointId="protocol";Version=1
                 Changed=fun () ->
                     for device in fleet.Devices do device.RefreshProtocol()
                     if page.IsValueCreated then page.Value.Reload()
-                Affected=fun _ -> [||]
-                StopDevices=fun _ -> Threading.Tasks.Task.CompletedTask
+                Affected=fun protocol -> affected protocol |> Array.map (fun d -> d.Name+" · "+d.Summary)
+                StopDevices=fun protocol -> task {
+                    for d in affected protocol do do! d.Close()
+                }
             }
             registry.Register Echo.definition
             reg.Page {Id="devices";Title="模拟设备";Create=fun () -> page.Value.Root}
