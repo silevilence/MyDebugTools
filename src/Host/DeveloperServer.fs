@@ -29,7 +29,16 @@ module DeveloperTools =
             use input = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)
             use reader = new StreamReader(input)
             reader.ReadToEnd()
-        $"宿主版本 {version}\n\n" + resource "PluginDevelopment.md" + "\n\n```fsharp\n" + resource "Plugin.fs" + "\n```"
+        let contracts = typeof<MyDebugTools.Contracts.IDesktopPlugin>.Assembly.Location
+        let devices = (resource "DeviceDevelopment.md").Replace("{{contracts}}",Security.SecurityElement.Escape contracts)
+        String.concat "\n\n" [
+            $"宿主版本 {version}"
+            resource "PluginDevelopment.md"
+            devices
+            "```fsharp\n" + resource "Temperature.fs" + "\n```"
+            "## 当前宿主公开契约"
+            "```fsharp\n" + resource "Plugin.fs" + "\n```"
+        ]
 
 /// One stateless SDK transport per HTTP request. Tools share the live desktop catalog.
 type DeveloperServer(settingsPath: string, version: string, extraTools: McpServerTool list) =

@@ -98,8 +98,31 @@ let ``local client reads versioned documentation after restart and checks author
         use! client = connect config
         let! reply = client.CallToolAsync("read_documentation")
         let guide = (reply.Content[0] :?> TextContentBlock).Text
-        for expected in ["1.2.3"; "plugin.json"; "type Registration"; "install_temporary"; "uninstall_temporary"] do
+        for expected in ["1.2.3"; "plugin.json"; "type Registration"; "IProtocolRegistry"; "simulationProtocol"; "Temperature.Plugin"; "DeviceChannel"; "原路回显"; "install_temporary"; "uninstall_temporary"] do
             Assert.Contains(expected, guide)
+        let section = guide.Substring(guide.IndexOf("### 在空目录",StringComparison.Ordinal))
+        let blocks language =
+            Text.RegularExpressions.Regex.Matches(section,"(?s)```"+language+"\\s+(.*?)```")
+            |> Seq.map (fun m -> m.Groups[1].Value) |> Seq.toArray
+        let project = Path.Combine(folder.FullName,"External.fsproj")
+        File.WriteAllText(project,(blocks "xml")[0])
+        let manifests = blocks "json"
+        let sources = blocks "fsharp"
+        for i in [0;1] do
+            File.WriteAllText(Path.Combine(folder.FullName,"plugin.json"),manifests[i])
+            File.WriteAllText(Path.Combine(folder.FullName,"Plugin.fs"),sources[i])
+            let command = Diagnostics.ProcessStartInfo("dotnet",WorkingDirectory=folder.FullName,UseShellExecute=false,
+                                                       RedirectStandardOutput=true,CreateNoWindow=true)
+            command.Arguments <- "build -c Release -p:NuGetAudit=false" + (if i=0 then "" else " --no-restore")
+            use compiler = Diagnostics.Process.Start command
+            let output = compiler.StandardOutput.ReadToEnd()
+            compiler.WaitForExit()
+            Assert.True(compiler.ExitCode=0,output)
+            use exampleHost = new Host()
+            let catalog = LocalPlugins(exampleHost,Path.Combine(folder.FullName,$"plugins-{i}.json"))
+            let outputDir = Path.Combine(folder.FullName,"bin","Release","net10.0")
+            catalog.AddDirectory outputDir
+            exampleHost.Enable(if i=0 then "example.echo" else "example.temperature")
         use file = JsonDocument.Parse config
         let entry = file.RootElement.GetProperty("mcpServers").GetProperty("MyDebugTools")
         let url = entry.GetProperty("url").GetString()

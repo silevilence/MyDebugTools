@@ -2,6 +2,6 @@
   <ItemGroup>
     <Compile Include="Plugin.fs" />
     <ProjectReference Include="../../src/Contracts/Contracts.fsproj" />
-    <None Update="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="plugin.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

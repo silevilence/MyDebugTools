@@ -5,6 +5,8 @@
   <ItemGroup>
     <Compile Include="DeveloperServer.fs" />
     <EmbeddedResource Include="PluginDevelopment.md" LogicalName="PluginDevelopment.md" />
+    <EmbeddedResource Include="DeviceDevelopment.md" LogicalName="DeviceDevelopment.md" />
+    <EmbeddedResource Include="../../samples/Temperature/Plugin.fs" LogicalName="Temperature.fs" />
     <EmbeddedResource Include="../Contracts/Plugin.fs" LogicalName="Plugin.fs" />
     <PackageReference Include="ModelContextProtocol.Core" Version="2.2.0" />
     <Compile Include="Targets.fs" />
