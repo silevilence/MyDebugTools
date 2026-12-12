@@ -1,0 +1,135 @@
+namespace MyDebugTools.Devices
+
+open System
+open System.Collections.Generic
+open System.IO
+open System.Net
+open System.Net.Sockets
+open System.Text.Json
+open System.Threading
+open System.Threading.Tasks
+
+type Settings = Dictionary<string,string>
+type Entry = { Time: DateTimeOffset; Kind: string; Peer: string; Bytes: byte[] }
+
+module Config =
+    let defaults = dict [
+        "Mode","UDP"; "UdpAddress","127.0.0.1"; "UdpPort","9000"
+        "Target",""; "TargetPort",""
+    ]
+    let get (data: Settings) key =
+        match data.TryGetValue key with
+        | true, v -> v
+        | _ -> if defaults.ContainsKey key then defaults[key] else ""
+
+    let number label min max (value: string) =
+        match Int32.TryParse value with
+        | true, n when n >= min && n <= max -> n
+        | _ -> invalidOp $"{label}须在 {min} 至 {max} 之间"
+
+    let endpoint label (address: string) port =
+        match IPAddress.TryParse address with
+        | true, ip -> IPEndPoint(ip, number (label + "端口") 1 65535 port)
+        | _ -> invalidOp $"{label}地址须填写 IP 地址"
+
+    let udpTarget get =
+        match get "Target", get "TargetPort" with
+        | "", "" -> None
+        | a, p -> Some(endpoint "默认目标" a p)
+
+type Device(data: Settings, save: unit -> unit) =
+    let get = Config.get data
+    let logs = Queue<Entry>()
+    let mutable received = 0L
+    let mutable state = "已关闭"
+    let mutable active: CancellationTokenSource option = None
+    let mutable worker = Task.CompletedTask
+    let log kind peer bytes =
+        lock logs (fun () ->
+            if kind = "接收" then received <- received + 1L
+            logs.Enqueue {Time=DateTimeOffset.Now;Kind=kind;Peer=peer;Bytes=bytes}
+            if logs.Count > 2000 then logs.Dequeue() |> ignore)
+    let udp () =
+        Config.udpTarget get |> ignore
+        let ep = Config.endpoint "本地" (get "UdpAddress") (get "UdpPort")
+        let socket = new UdpClient(ep.AddressFamily, ExclusiveAddressUse=true)
+        try socket.Client.Bind ep
+        with _ ->
+            socket.Dispose()
+            reraise()
+        state <- "接收中"
+        fun (token: CancellationToken) -> task {
+            use client = socket
+            while not token.IsCancellationRequested do
+                let! packet = client.ReceiveAsync token
+                log "接收" (string packet.RemoteEndPoint) packet.Buffer
+        }
+
+    member _.Get key = get key
+    member _.Set(key,value) =
+        if active.IsSome then invalidOp "请先关闭设备"
+        data[key] <- value
+        save()
+    member _.Name = get "Name"
+    member _.Id = get "Id"
+    member _.Received = lock logs (fun () -> received)
+    member _.Logs = lock logs logs.ToArray
+    member _.Running = active.IsSome
+    member _.State = state
+    member _.Open() =
+        if active.IsSome then invalidOp "设备已开启"
+        try
+            if String.IsNullOrWhiteSpace(get "Name") then invalidOp "请填写设备名称"
+            let run = udp()
+            let stop = new CancellationTokenSource()
+            active <- Some stop
+            worker <- Task.Run(Func<Task>(fun () -> task {
+                try do! run stop.Token
+                with e ->
+                    if not stop.IsCancellationRequested then
+                        state <- "通信失败 · " + e.Message
+                        log "错误" state [||]
+                        active <- None
+                        stop.Dispose()
+            }))
+        with e ->
+            state <- "开启失败 · " + e.Message
+            log "错误" state [||]
+            reraise()
+
+    member _.Close() = task {
+        match active with
+        | None -> ()
+        | Some stop ->
+            state <- "关闭中"
+            stop.Cancel()
+            do! worker
+            active <- None
+            stop.Dispose()
+            state <- "已关闭"
+    }
+
+type Fleet(path: string) =
+    let items =
+        if File.Exists path then JsonSerializer.Deserialize<ResizeArray<Settings>>(File.ReadAllText path)
+        else ResizeArray()
+    let save () =
+        Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+        let temp = path + ".tmp"
+        File.WriteAllText(temp,JsonSerializer.Serialize items)
+        File.Move(temp,path,true)
+    let make data = Device(data,save)
+    let devices = ResizeArray(items |> Seq.map make)
+    member _.Devices = devices.ToArray()
+    member _.Add name =
+        let data = Settings()
+        data["Name"] <- name
+        data["Id"] <- Guid.NewGuid().ToString("N")
+        let device = make data
+        items.Add data
+        devices.Add device
+        save()
+        device
+    interface IDisposable with
+        member _.Dispose() =
+            for device in devices do device.Close().GetAwaiter().GetResult()

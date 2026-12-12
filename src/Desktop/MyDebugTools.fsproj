@@ -17,6 +17,7 @@
     <AssemblyMetadata Include="UpdatePublicKey" Value="$(UpdatePublicKey)" />
     <AssemblyMetadata Include="UpdateFeedUrl" Value="$(UpdateFeedUrl)" />
     <Compile Include="Program.fs" />
+    <ProjectReference Include="../Devices/Devices.fsproj" />
     <ProjectReference Include="../Host/Host.fsproj" />
     <ProjectReference Include="../WebApi/WebApi.fsproj" ReferenceOutputAssembly="false" />
     <Content Include="../WebApi/bin/$(Configuration)/$(TargetFramework)/WebApi.dll;../WebApi/bin/$(Configuration)/$(TargetFramework)/AngleSharp.dll;../WebApi/plugin.json"

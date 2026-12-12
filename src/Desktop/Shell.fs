@@ -347,8 +347,8 @@ type MainWindow() as window =
         let cards = Grid(ColumnSpacing = 12., RowSpacing = 10.)
         let arrange width =
             let wide = width >= 740.
-            cards.ColumnDefinitions <- ColumnDefinitions(if wide then "*,*,*" else "*")
-            cards.RowDefinitions <- RowDefinitions(if wide then "Auto" else "Auto,Auto,Auto")
+            cards.ColumnDefinitions <- ColumnDefinitions(if wide then "*,*,*,*" else "*")
+            cards.RowDefinitions <- RowDefinitions(if wide then "Auto" else "Auto,Auto,Auto,Auto")
             cards.Children |> Seq.iteri (fun index card ->
                 Grid.SetColumn(card, if wide then index else 0)
                 Grid.SetRow(card, if wide then 0 else index))
@@ -386,9 +386,11 @@ type MainWindow() as window =
             "监控", ["api.monitor"], "api.monitor", "" ]
         group "M2,5 L11,12 L2,19 V16 L7,12 L2,8 Z M12,17 H22 V19 H12 Z" "Web API" "编写 HTTP 请求，检查响应并回看发送历史。" [
             "请求", ["web.api"], "web.api", "" ]
+        group "M2,3 H22 V17 H13 V20 H18 V22 H6 V20 H11 V17 H2 Z M4,5 V15 H20 V5 Z" "模拟设备" "接收通信数据，模拟设备响应。" [
+            "模拟设备", ["devices"], "devices", "" ]
         arrange home.Bounds.Width
         cards.SizeChanged.Add(fun e ->
-            if (e.NewSize.Width >= 740.) <> (cards.ColumnDefinitions.Count = 3) then arrange e.NewSize.Width)
+            if (e.NewSize.Width >= 740.) <> (cards.ColumnDefinitions.Count = 4) then arrange e.NewSize.Width)
         home.Children.Add cards
         home.Children.Add homeMessage
         home.Children.Add versionBar
@@ -647,6 +649,7 @@ type MainWindow() as window =
         host.Add { Id = "dll.debugger"; Title = "DLL 工作台"; Core = false; Create = fun () -> DllWorkbench.plugin window host dllRequests.Publish }
         host.Add { Id = "sample.workbench"; Title = "工作台"; Core = false; Create = fun () -> Workbench() }
         host.Add { Id = "sample.actions"; Title = "工作台扩展"; Core = false; Create = fun () -> WorkbenchActions() }
+        host.Add { Id = "devices"; Title = "模拟设备"; Core = false; Create = fun () -> MyDebugTools.Devices.Plugin() }
         let startupMessages = [
             try catalog.AddBundled(Path.Combine(AppContext.BaseDirectory, "plugins", "DllDependencies"))
             with e -> yield $"DLL 依赖：{e.Message}"
