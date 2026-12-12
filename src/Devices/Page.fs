@@ -156,6 +156,33 @@ type DevicePage(fleet: Fleet) =
     and show (d:Device) =
         let input key label = field label (d.Get key) (fun v ->
             if v <> d.Get key then attempt (fun () -> d.Set(key,v)))
+        let choose key label options =
+            let values = Seq.toArray options
+            let box = ComboBox(ItemsSource=values,MinWidth=120.)
+            box.SelectedIndex <- values |> Array.tryFindIndex ((=) (d.Get key)) |> Option.defaultValue -1
+            box.PlaceholderText <- d.Get key
+            AutomationProperties.SetName(box,label)
+            box.SelectionChanged.Add(fun _ ->
+                if box.SelectedIndex>=0 && d.Get key <> values[box.SelectedIndex] then
+                    attempt (fun () ->
+                        d.Set(key,values[box.SelectedIndex])
+                        if key="Mode" || key="Flow" then select current))
+            stack [TextBlock(Text=label);box]
+        let connection =
+            match d.Get "Mode" with
+            | "串口" ->
+                row [
+                    choose "Port" "串口" (Ports.SerialPort.GetPortNames())
+                    button "刷新串口" (fun () -> select current)
+                    input "Baud" "波特率"; choose "Bits" "数据位" ["5";"6";"7";"8"]
+                    choose "Parity" "校验位" (Enum.GetNames<Ports.Parity>())
+                    choose "Stop" "停止位" ["One";"OnePointFive";"Two"]
+                    choose "Flow" "流控" (Enum.GetNames<Ports.Handshake>())
+                    choose "DTR" "DTR" ["开";"关"]
+                    if not ((d.Get "Flow").Contains "RequestToSend") then choose "RTS" "RTS" ["开";"关"]
+                    input "Gap" "分帧空闲间隔 (ms)" ]
+            | _ -> row [input "UdpAddress" "UDP 本地地址";input "UdpPort" "本地端口"
+                        input "Target" "默认目标 IP（可选）";input "TargetPort" "目标端口（可选）"]
         let protocols = Array.append [|"","仅接收"|] (fleet.Protocols |> Array.map (fun p -> p.Id,p.Title))
         let picker = ComboBox(ItemsSource=Array.map snd protocols, MinWidth=160.)
         AutomationProperties.SetName(picker,"模拟协议")
@@ -164,8 +191,8 @@ type DevicePage(fleet: Fleet) =
         picker.SelectionChanged.Add(fun _ ->
             if picker.SelectedIndex>=0 then attempt (fun () -> d.Set("Protocol",fst protocols[picker.SelectedIndex])))
         let fields = stack [
-            row [input "Name" "设备名称"; input "UdpAddress" "UDP 本地地址"; input "UdpPort" "本地端口"]
-            row [input "Target" "默认目标 IP（可选）"; input "TargetPort" "目标端口（可选）"]
+            row [input "Name" "设备名称";choose "Mode" "通信方式" ["UDP";"串口"]]
+            connection
             row [TextBlock(Text="模拟协议",VerticalAlignment=VerticalAlignment.Center);picker] ]
         let state = TextBlock(VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap)
         let power = toggle d

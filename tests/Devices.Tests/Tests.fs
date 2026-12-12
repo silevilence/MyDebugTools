@@ -125,3 +125,33 @@ let ``日志导出保留原始字节，清空只影响选定设备`` () = task {
     Assert.Empty d.Logs
     Assert.Equal(1L,d.Received)
 }
+
+[<Fact>]
+let ``串口对按空闲间隔分帧并原路回显`` () = task {
+    match Environment.GetEnvironmentVariable "DEVICE_SERIAL_PAIR" with
+    | null -> ()
+    | pair ->
+        let ports = pair.Split(',')
+        use page = new Fleet(path())
+        let d = page.Add "串口 A"
+        d.Set("Mode","串口")
+        d.Set("Port",ports[0])
+        d.Set("Gap","120")
+        d.Set("Protocol",Echo.definition.Id)
+        use peer = new Ports.SerialPort(ports[1],9600,ReadTimeout=2000)
+        peer.Open()
+        d.Open()
+        let b = page.Copy d
+        Assert.Throws<InvalidOperationException>(fun () -> b.Open()) |> ignore
+        peer.Write([|0uy|],0,1)
+        do! Task.Delay 10
+        peer.Write([|255uy|],0,1)
+        wait (fun () -> d.Received=1L)
+        Assert.Equal(0,peer.ReadByte())
+        Assert.Equal(255,peer.ReadByte())
+        peer.Write([|5uy|],0,1)
+        Assert.Equal(5,peer.ReadByte())
+        Assert.Equal(2L,d.Received)
+        do! d.Close()
+        b.Open()
+}

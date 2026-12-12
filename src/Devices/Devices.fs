@@ -4,6 +4,7 @@ open System
 open System.Collections.Generic
 open System.IO
 open System.Net
+open System.IO.Ports
 open System.Net.Sockets
 open System.Text.Json
 open System.Threading
@@ -23,6 +24,8 @@ type Entry = { Time: DateTimeOffset; Kind: string; Peer: string; Bytes: byte[] }
 module Config =
     let defaults = dict [
         "Mode","UDP"; "UdpAddress","127.0.0.1"; "UdpPort","9000"
+        "Port",""; "Baud","9600"; "Bits","8"; "Parity","None"; "Stop","One"
+        "Flow","None"; "DTR","关"; "RTS","关"; "Gap","30"
         "Target",""; "TargetPort",""
     ]
     let get (data: Settings) key =
@@ -46,14 +49,17 @@ module Config =
         | a, p -> Some(endpoint "默认目标" a p)
 
 type Binding =
+    | Serial of string
     | Network of string * IPEndPoint
 
     member x.Overlaps y =
         match x,y with
+        | Serial a, Serial b -> String.Equals(a,b,StringComparison.OrdinalIgnoreCase)
         | Network(p,a), Network(q,b) ->
             let any ip = ip = IPAddress.Any || ip = IPAddress.IPv6Any
             p=q && a.Port=b.Port && a.AddressFamily=b.AddressFamily &&
                 (a.Address=b.Address || any a.Address || any b.Address)
+        | _ -> false
 
 type Device(data: Settings, save: unit -> unit, check: Binding -> unit, available: unit -> SimulationProtocol array) =
     let mutable binding = None
@@ -75,6 +81,47 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             if logs.Count > 2000 then
                 logs.Dequeue() |> ignore
                 dropped <- dropped + 1)
+    let serial () =
+        let name = get "Port"
+        check (Serial name)
+        if not (SerialPort.GetPortNames() |> Array.exists (fun s -> String.Equals(s,name,StringComparison.OrdinalIgnoreCase))) then
+            invalidOp $"串口 {name} 不存在，请刷新后选择"
+        let gap = Config.number "空闲间隔（毫秒）" 1 Int32.MaxValue (get "Gap")
+        let speed = Config.number "波特率" 1 Int32.MaxValue (get "Baud")
+        let bits = Config.number "数据位" 5 8 (get "Bits")
+        let port = new SerialPort(name,speed,Enum.Parse<Parity>(get "Parity"),bits,Enum.Parse<StopBits>(get "Stop"),
+                                  Handshake=Enum.Parse<Handshake>(get "Flow"), DtrEnable=(get "DTR"="开"))
+        try
+            if not ((get "Flow").Contains "RequestToSend") then port.RtsEnable <- get "RTS"="开"
+            port.Open()
+        with _ ->
+            port.Dispose()
+            reraise()
+        binding <- Some(Serial name)
+        state <- "接收中"
+        port :> IDisposable, fun (session: Session) -> task {
+            let token = session.Channel.Cancellation
+            let route = {
+                Peer={Key=name;Address=name}
+                Write=fun bytes -> port.BaseStream.WriteAsync(bytes,0,bytes.Length,token)
+            }
+            session.Add route
+            let buffer = Array.zeroCreate<byte> 8192
+            use frame = new MemoryStream()
+            let idle = Diagnostics.Stopwatch()
+            while not token.IsCancellationRequested do
+                if frame.Length>0L && idle.ElapsedMilliseconds >= int64 gap then
+                    let bytes = frame.ToArray()
+                    frame.SetLength 0L
+                    do! session.Receive(route,bytes)
+                let count = min buffer.Length port.BytesToRead
+                if count>0 then
+                    let read = port.Read(buffer,0,count)
+                    frame.Write(buffer,0,read)
+                    idle.Restart()
+                else
+                    token.WaitHandle.WaitOne(min 5 gap) |> ignore
+        }
     let udp () =
         let target = Config.udpTarget get
         let ep = Config.endpoint "本地" (get "UdpAddress") (get "UdpPort")
@@ -86,8 +133,8 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             socket.Dispose()
             reraise()
         state <- "接收中"
-        fun (session:Session) -> task {
-            use client = socket
+        socket :> IDisposable, fun (session:Session) -> task {
+            let client = socket
             let token = session.Channel.Cancellation
             let route (address:IPEndPoint) = {
                 Peer={Key=string address;Address=string address}
@@ -104,7 +151,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
 
     member internal _.Data = data
     member internal _.Binding = if active.IsSome then binding else None
-    member _.Summary = get "Mode" + " " + get "UdpAddress" + ":" + get "UdpPort"
+    member _.Summary = if get "Mode"="串口" then get "Port" + " · " + get "Baud" else get "Mode" + " " + get "UdpAddress" + ":" + get "UdpPort"
     member _.Get key = get key
     member _.Set(key,value) =
         if active.IsSome then invalidOp "请先关闭设备"
@@ -137,12 +184,17 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
                     | Some p -> p.Create {Read=fun () -> get ("Settings:"+protocol)
                                           Save=fun value -> data["Settings:"+protocol] <- value; save()
                                           Running=fun () -> active.IsSome}
-            let run = udp()
+            let resource,run =
+                match get "Mode" with
+                | "串口" -> serial()
+                | "UDP" -> udp()
+                | _ -> invalidOp "通信方式不可用"
             let stop = new CancellationTokenSource()
             active <- Some stop
             worker <- Task.Run(Func<Task>(fun () -> task {
                 let session = Session(get "Id",get "Mode",instance,stop.Token,log)
                 try
+                    use _resource = resource
                     instance.Start session.Channel
                     do! run session
                 with e ->
