@@ -51,6 +51,32 @@ module Config =
         | "", "" -> None
         | a, p -> Some(endpoint "默认目标" a p)
 
+    let validate get =
+        let range key label max = number label 1 max (get key) |> ignore
+        match get "Mode" with
+        | "UDP" ->
+            endpoint "本地" (get "UdpAddress") (get "UdpPort") |> ignore
+            udpTarget get |> ignore
+        | "串口" ->
+            if String.IsNullOrWhiteSpace(get "Port") then invalidOp "请选择串口"
+            range "Gap" "分帧间隔" Int32.MaxValue
+            range "Baud" "波特率" Int32.MaxValue
+            number "数据位" 5 8 (get "Bits") |> ignore
+            Enum.Parse<Parity>(get "Parity") |> ignore
+            Enum.Parse<StopBits>(get "Stop") |> ignore
+            Enum.Parse<Handshake>(get "Flow") |> ignore
+        | "TCP Server" ->
+            endpoint "监听" (get "ListenIP") (get "ListenPort") |> ignore
+            range "Limit" "最大连接数" 65535
+        | "TCP Client" ->
+            if Uri.CheckHostName(get "Host")=UriHostNameType.Unknown then invalidOp "请填写远端主机名或 IP"
+            range "RemotePort" "远端端口" 65535
+            range "Timeout" "连接超时" Int32.MaxValue
+            if get "Retry"="开" then range "Interval" "重试间隔" Int32.MaxValue
+            if get "LocalPort"<>"" then range "LocalPort" "本地端口" 65535
+            if get "LocalIP"<>"" then endpoint "本地" (get "LocalIP") "1" |> ignore
+        | _ -> invalidOp "未知通信方式"
+
 type Binding =
     | Serial of string
     | Network of string * IPEndPoint

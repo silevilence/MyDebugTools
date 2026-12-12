@@ -159,6 +159,8 @@ type Host() =
                             if String.IsNullOrWhiteSpace p.Id || protocols.Exists(fun (_,other) -> other.Id=p.Id) || offered.Exists(fun other -> other.Id=p.Id) then
                                 invalidOp $"模拟协议标识无效或重复：{p.Id}"
                             offered.Add p
+                        member _.Owner protocolId =
+                            protocols |> Seq.tryPick (fun (owner,p) -> if p.Id=protocolId then Some owner else None)
                         member _.Available(page,point) =
                             match protocolPoints.TryGetValue((page,point)) with
                             | false,_ -> [||]

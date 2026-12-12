@@ -252,3 +252,22 @@ let ``面板和运行实例共用参数，副本独立并可恢复`` () =
     Assert.Equal("v1:30",editors[2].Read())
     use missing = new Fleet(file)
     Assert.Throws<InvalidOperationException>(fun () -> missing.Devices[0].Open()) |> ignore
+
+[<Fact>]
+let ``导入预览不覆盖重名设备，保留缺失协议的原始设置`` () =
+    use page = new Fleet(path())
+    let d = page.Add "仪表"
+    d.Set("Protocol","missing")
+    d.Set("Settings:missing","v8:77")
+    let json = page.Export [|d;d|]
+    let plan = page.Preview json
+    Assert.Single page.Devices |> ignore
+    Assert.True(plan[0].Name <> d.Name && plan[0].Name<>plan[1].Name)
+    Assert.Contains("不可用",plan[0].Description)
+    page.Import [|plan[1]|]
+    let copy = page.Devices[1]
+    Assert.False copy.Running
+    Assert.NotEqual<string>(d.Id,copy.Id)
+    Assert.Equal("v8:77",copy.Get "Settings:missing")
+    Assert.ThrowsAny<Exception>(fun () -> page.Preview("broken") |> ignore) |> ignore
+    Assert.Equal(2,page.Devices.Length)

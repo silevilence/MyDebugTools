@@ -11,7 +11,7 @@ open System.Threading
 open System.Threading.Tasks
 open MyDebugTools.Contracts
 
-type Device(data: Settings, save: unit -> unit, check: Binding -> unit, available: unit -> SimulationProtocol array) =
+type Device(data: Settings, save: unit -> unit, check: Binding -> unit, available: unit -> SimulationProtocol array, owner: string -> string option) =
     let mutable binding = None
     let get = Config.get data
     let logs = Queue<Entry>()
@@ -115,7 +115,8 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             match cached with
             | Some(_,instance) -> instance
             | None ->
-                match available() |> Array.tryFind (fun p -> p.Id=id) with
+                let source = get ("Owner:"+id)
+                match available() |> Array.tryFind (fun p -> p.Id=id && (source="" || owner id=Some source)) with
                 | None -> invalidOp $"协议 {id} 不可用，请在插件管理检查版本或改选仅接收"
                 | Some p ->
                     let key = "Settings:"+id
@@ -152,7 +153,9 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
     member _.Get key = get key
     member _.Set(key,value) =
         if active.IsSome then invalidOp "请先关闭设备"
-        if key="Protocol" && get key<>value then release()
+        if key="Protocol" && get key<>value then
+            release()
+            owner value |> Option.iter (fun name -> data["Owner:"+value] <- name)
         data[key] <- value
         save()
     member _.Name = get "Name"
@@ -220,7 +223,12 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             state <- "已关闭"
     }
 
-type Fleet(path: string, ?protocols:unit -> SimulationProtocol array) =
+[<CLIMutable>]
+type DeviceFile = { Version:int; Devices:Settings array }
+
+type ImportItem = { Name:string; Description:string; Data:Settings; Valid:bool }
+
+type Fleet(path: string, ?protocols:unit -> SimulationProtocol array, ?owner:string -> string option) =
     let available = defaultArg protocols (fun () -> [|Echo.definition|])
     let items =
         if File.Exists path then JsonSerializer.Deserialize<ResizeArray<Settings>>(File.ReadAllText path)
@@ -235,9 +243,63 @@ type Fleet(path: string, ?protocols:unit -> SimulationProtocol array) =
         for d in devices do
             if d.Binding |> Option.exists resource.Overlaps then
                 invalidOp $"{d.Summary} 正由 {d.Name} 使用，请先关闭或更换配置"
-    let make data = Device(data,save,check,available)
+    let make data = Device(data,save,check,available,defaultArg owner (fun _ -> None))
     do for item in items do devices.Add(make item)
     member _.Protocols = available()
+    member _.Export(selected:Device array) =
+        let snapshots = selected |> Array.map (fun d ->
+            let values = Settings(d.Data)
+            values.Remove "Id" |> ignore
+            for pair in Config.defaults do values.TryAdd(pair.Key,pair.Value) |> ignore
+            values)
+        JsonSerializer.Serialize({Version=1; Devices=snapshots},JsonSerializerOptions(WriteIndented=true))
+
+    member _.Preview(json:string) =
+        let file = JsonSerializer.Deserialize<DeviceFile> json
+        if isNull (box file) || file.Version<>1 || isNull file.Devices then invalidOp "设置文件格式或版本不支持"
+        let used = HashSet<string>(devices |> Seq.map _.Name,StringComparer.OrdinalIgnoreCase)
+        file.Devices |> Array.map (fun data ->
+            if isNull data || data.Values |> Seq.exists isNull then invalidOp "设备设置不能为 null"
+            let get = Config.get data
+            let original = get "Name"
+            let mutable name = original
+            let mutable suffix = 1
+            while not (used.Add name) do
+                name <- $"{original} ({suffix})"
+                suffix <- suffix+1
+            let error =
+                try
+                    if String.IsNullOrWhiteSpace original then invalidOp "缺少设备名称"
+                    Config.validate get
+                    ""
+                with e -> e.Message
+            let protocol =
+                match get "Protocol" with
+                | "" -> "仅接收"
+                | id ->
+                    match available() |> Array.tryFind (fun p -> p.Id=id) with
+                    | Some p -> p.Title
+                    | None -> id+" 不可用，保留配置"
+            let change = if original=name then name else original+" → "+name
+            let summary = (make data).Summary
+            {Name=name;Data=data;Valid=error="";Description= $"{change} · {summary} · {protocol}  {error}"})
+
+    member _.Import(selected:ImportItem array) =
+        let start = devices.Count
+        try
+            for item in selected do
+                if not item.Valid then invalidOp item.Description
+                let data = Settings(item.Data)
+                data["Id"] <- Guid.NewGuid().ToString("N")
+                data["Name"] <- item.Name
+                items.Add data
+                devices.Add(make data)
+            save()
+        with _ ->
+            devices.RemoveRange(start,devices.Count-start)
+            items.RemoveRange(start,items.Count-start)
+            reraise()
+
     member _.LayoutFile = path + ".layout"
     member _.Devices = devices.ToArray()
     member private _.Insert(name,data:Settings) =

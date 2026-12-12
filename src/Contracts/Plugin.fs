@@ -153,3 +153,4 @@ type IProtocolRegistry =
     abstract Publish: ProtocolPoint -> unit
     abstract Register: SimulationProtocol -> unit
     abstract Available: string * string -> SimulationProtocol array
+    abstract Owner: string -> string option

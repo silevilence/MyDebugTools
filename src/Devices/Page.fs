@@ -247,7 +247,43 @@ type DevicePage(fleet: Fleet) =
 
     let create = button "新建设备" (fun () -> attempt (fun () ->
         select (Some(fleet.Add $"设备 {fleet.Devices.Length+1}"))))
-    let root = dock (stack [row [title "模拟设备"; create];notice;status]) body
+    let chooseMany caption options confirm =
+        notice.Children.Clear()
+        let boxes = options |> Array.map (fun (text,valid) ->
+            CheckBox(Content=text,IsChecked=Nullable valid,IsEnabled=valid))
+        let all selected =
+            for box in boxes do box.IsChecked <- Nullable(selected && box.IsEnabled)
+        let run () =
+            let chosen = [|for i,box in Array.indexed boxes do if box.IsChecked.GetValueOrDefault() then yield i|]
+            if chosen.Length=0 then status.Text <- "请至少勾选一台有效设备"
+            else attempt (fun () -> confirm chosen; notice.Children.Clear())
+        notice.Children.Add(ScrollViewer(MaxHeight=190.,Content=stack [for box in boxes -> box :> Control]))
+        notice.Children.Add(row [
+            button "全选" (fun () -> all true); button "全不选" (fun () -> all false)
+            button caption run; button "取消" (fun () -> notice.Children.Clear()) ])
+    let export = button "导出设置" (fun () ->
+        let devices = fleet.Devices
+        if devices.Length=0 then status.Text <- "请先新建设备"
+        else
+            chooseMany "导出所选" (devices |> Array.map (fun d -> d.Name+" · "+d.Summary,true)) (fun indices ->
+                let json = fleet.Export(indices |> Array.map (fun i -> devices[i]))
+                saveFile body "devices.json" (fun () -> json) (fun msg -> status.Text <- msg) |> ignore))
+    let importFile () = task {
+        try
+            let! files = (TopLevel.GetTopLevel body).StorageProvider.OpenFilePickerAsync(FilePickerOpenOptions(Title="导入模拟设备设置"))
+            if files.Count>0 then
+                use! stream = files[0].OpenReadAsync()
+                use reader = new StreamReader(stream)
+                let! json = reader.ReadToEndAsync()
+                let preview = fleet.Preview json
+                chooseMany "新增所选设备" (preview |> Array.map (fun item -> item.Description,item.Valid)) (fun indices ->
+                    fleet.Import(indices |> Array.map (fun i -> preview[i]))
+                    select (fleet.Devices |> Array.tryLast)
+                    status.Text <- $"已新增 {indices.Length} 台设备，均已关闭")
+        with e -> status.Text <- "导入失败 · "+e.Message
+    }
+    let import = button "导入设置" (fun () -> importFile() |> ignore)
+    let root = dock (stack [row [title "模拟设备"; create;import;export];notice;status]) body
     do
         let vertical = GridSplitter(Width=6., ResizeDirection=GridResizeDirection.Columns)
         let horizontal = GridSplitter(Height=6., ResizeDirection=GridResizeDirection.Rows)
@@ -285,7 +321,7 @@ type Plugin() =
         member _.Activate reg =
             let path = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"MyDebugTools","devices.json")
             let registry = reg :?> IProtocolRegistry
-            let fleet = new Fleet(path,fun () -> registry.Available("devices","protocol"))
+            let fleet = new Fleet(path,(fun () -> registry.Available("devices","protocol")),registry.Owner)
             reg.Own fleet
             PageDocumentation.describe reg "devices" "配置并运行模拟设备，查看通信日志"
             let page = lazy (DevicePage(fleet))
