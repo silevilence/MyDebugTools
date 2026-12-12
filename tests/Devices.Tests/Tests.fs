@@ -40,3 +40,20 @@ let ``仅接收保留每个 UDP 数据报，重启不打开设备`` () = task {
     use other = new UdpClient(local port)
     return ()
 }
+
+[<Fact>]
+let ``副本独立，资源冲突仅在开启时拦截`` () = task {
+    use page = new Fleet(path())
+    let a = page.Add "原机"
+    a.Set("UdpPort",string(freePort()))
+    a.Open()
+    let b = page.Copy a
+    Assert.NotEqual<string>(a.Id,b.Id)
+    b.Set("UdpAddress","0.0.0.0")
+    let err = Assert.Throws<InvalidOperationException>(fun () -> b.Open())
+    Assert.Contains("原机",err.Message)
+    Assert.True(a.Running && not b.Running)
+    do! page.Delete a
+    b.Open()
+    Assert.True b.Running
+}

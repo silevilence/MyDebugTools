@@ -54,7 +54,52 @@ type DevicePage(fleet: Fleet) =
             status.Text <- ""
             action()
         with e -> status.Text <- e.Message
-    let show (d:Device) =
+    let list = StackPanel(Spacing=6.)
+    let body = Grid(ColumnDefinitions=ColumnDefinitions("250,6,*"))
+    let split = Grid(RowDefinitions=RowDefinitions("*,6,220"))
+    let editor = ContentControl(HorizontalContentAlignment=HorizontalAlignment.Stretch)
+    let mutable current: Device option = None
+    let mutable updateRows = ignore
+    let notice = StackPanel(Spacing=6.)
+    let toggle (d:Device) =
+        button "开启" (fun () ->
+            if d.Running then d.Close() |> ignore
+            else attempt d.Open)
+    let saveLayout () =
+        attempt (fun () ->
+            let size = [|body.ColumnDefinitions[0].ActualWidth; split.RowDefinitions[2].ActualHeight|]
+            File.WriteAllText(fleet.LayoutFile, System.Text.Json.JsonSerializer.Serialize size))
+    let rec select device =
+        current <- device
+        notice.Children.Clear()
+        status.Text <- ""
+        editor.Content <- null
+        details.Content <- null
+        split.IsVisible <- device.IsSome
+        refresh <- ignore
+        device |> Option.iter show
+        list.Children.Clear()
+        let updates = [
+            for d in fleet.Devices do
+                let summary = TextBlock(TextWrapping=TextWrapping.Wrap)
+                let pick = button "" (fun () -> select (Some d))
+                pick.HorizontalAlignment <- HorizontalAlignment.Stretch
+                pick.Content <- summary
+                let power = toggle d
+                power.HorizontalAlignment <- HorizontalAlignment.Right
+                let line = Grid(ColumnDefinitions=ColumnDefinitions("*,Auto"),ColumnSpacing=4.)
+                Grid.SetColumn(power,1)
+                line.Children.Add pick
+                line.Children.Add power
+                list.Children.Add line
+                let marker = if current = Some d then "▸ " else ""
+                yield fun () ->
+                    summary.Text <- $"{marker}{d.Name}\n{d.Summary}\n{d.State} · 收 {d.Received} 包"
+                    power.Content <- if d.Running then "关闭" else "开启"
+                    power.IsEnabled <- d.State <> "关闭中" ]
+        updateRows <- fun () -> for update in updates do update()
+        updateRows()
+    and show (d:Device) =
         let input key label = field label (d.Get key) (fun v ->
             if v <> d.Get key then attempt (fun () -> d.Set(key,v)))
         let fields = stack [
@@ -62,32 +107,67 @@ type DevicePage(fleet: Fleet) =
             row [input "Target" "默认目标 IP（可选）"; input "TargetPort" "目标端口（可选）"]
             TextBlock(Text="模拟协议   ·   仅接收") ]
         let state = TextBlock(VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap)
-        let toggle = button "开启" (fun () ->
-            if d.Running then d.Close() |> ignore
-            else attempt d.Open)
+        let power = toggle d
+        let copy = button "复制" (fun () -> attempt (fun () -> select (Some(fleet.Copy d))))
+        let remove = button "删除" (fun () ->
+            notice.Children.Clear()
+            let cancel () = notice.Children.Clear()
+            let delete () = task {
+                try
+                    do! fleet.Delete d
+                    select (fleet.Devices |> Array.tryHead)
+                with e -> status.Text <- e.Message
+            }
+            notice.Children.Add(row [
+                TextBlock(Text= $"将关闭并删除 {d.Name} 的设置和日志")
+                button "确认删除" (fun () -> delete() |> ignore); button "取消" cancel ]))
         let log = TextBox(IsReadOnly=true,AcceptsReturn=true,FontFamily=FontFamily("Consolas"))
         AutomationProperties.SetName(log,"设备日志")
         let mutable last = -1L
         refresh <- fun () ->
             state.Text <- $"{d.Name}   ·   {d.State}   ·   收 {d.Received} 包"
             fields.IsEnabled <- not d.Running
-            toggle.Content <- if d.Running then "关闭" else "开启"
-            toggle.IsEnabled <- d.State <> "关闭中"
+            power.Content <- if d.Running then "关闭" else "开启"
+            power.IsEnabled <- d.State <> "关闭中"
             if last <> d.Received then
                 last <- d.Received
                 log.Text <- d.Logs |> Array.map (fun e ->
                     let time = e.Time.ToString("HH:mm:ss.fff")
                     $"{time}   {e.Kind}   {e.Peer}   {e.Bytes.Length} B   {Convert.ToHexString e.Bytes}") |> String.concat Environment.NewLine
         refresh()
-        details.Content <- dock (stack [row [toggle; state];fields;title "设备日志"]) log
+        editor.Content <- ScrollViewer(Content=stack [row [power;state;copy;remove];fields])
+        details.Content <- dock (title "设备日志") log
 
-    let create = button "新建设备" (fun () -> attempt (fun () -> show (fleet.Add "设备 1")))
-    let root = dock (stack [row [title "模拟设备"; create];status]) details
+    let create = button "新建设备" (fun () -> attempt (fun () ->
+        select (Some(fleet.Add $"设备 {fleet.Devices.Length+1}"))))
+    let root = dock (stack [row [title "模拟设备"; create];notice;status]) body
     do
+        let vertical = GridSplitter(Width=6., ResizeDirection=GridResizeDirection.Columns)
+        let horizontal = GridSplitter(Height=6., ResizeDirection=GridResizeDirection.Rows)
+        vertical.DragCompleted.Add(fun _ -> saveLayout())
+        horizontal.DragCompleted.Add(fun _ -> saveLayout())
+        if File.Exists fleet.LayoutFile then
+            attempt (fun () ->
+                let sizes = System.Text.Json.JsonSerializer.Deserialize<float[]>(File.ReadAllText fleet.LayoutFile)
+                body.ColumnDefinitions[0].Width <- GridLength sizes[0]
+                split.RowDefinitions[2].Height <- GridLength sizes[1])
+        body.ColumnDefinitions[0].MinWidth <- 130.
+        split.RowDefinitions[2].MinHeight <- 90.
+        body.SizeChanged.Add(fun e -> body.ColumnDefinitions[0].MaxWidth <- max 130. (e.NewSize.Width*0.45))
+        split.SizeChanged.Add(fun e -> split.RowDefinitions[2].MaxHeight <- max 90. (e.NewSize.Height*0.72))
+        Grid.SetColumn(vertical,1)
+        Grid.SetColumn(split,2)
+        Grid.SetRow(horizontal,1)
+        Grid.SetRow(details,2)
+        split.Children.Add editor
+        split.Children.Add horizontal
+        split.Children.Add details
+        body.Children.Add(ScrollViewer(Content=list))
+        body.Children.Add vertical
+        body.Children.Add split
         root.Margin <- Thickness(12.)
-        if fleet.Devices.Length > 0 then show fleet.Devices[0]
-        else details.Content <- TextBlock(Text="新建设备，选择通信方式后开启接收。")
-        timer.Tick.Add(fun _ -> refresh())
+        select (fleet.Devices |> Array.tryHead)
+        timer.Tick.Add(fun _ -> updateRows(); refresh())
         root.AttachedToVisualTree.Add(fun _ -> timer.Start())
         root.DetachedFromVisualTree.Add(fun _ -> timer.Stop())
     member _.Root = root

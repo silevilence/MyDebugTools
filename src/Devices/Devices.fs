@@ -37,7 +37,18 @@ module Config =
         | "", "" -> None
         | a, p -> Some(endpoint "默认目标" a p)
 
-type Device(data: Settings, save: unit -> unit) =
+type Binding =
+    | Network of string * IPEndPoint
+
+    member x.Overlaps y =
+        match x,y with
+        | Network(p,a), Network(q,b) ->
+            let any ip = ip = IPAddress.Any || ip = IPAddress.IPv6Any
+            p=q && a.Port=b.Port && a.AddressFamily=b.AddressFamily &&
+                (a.Address=b.Address || any a.Address || any b.Address)
+
+type Device(data: Settings, save: unit -> unit, check: Binding -> unit) =
+    let mutable binding = None
     let get = Config.get data
     let logs = Queue<Entry>()
     let mutable received = 0L
@@ -52,6 +63,8 @@ type Device(data: Settings, save: unit -> unit) =
     let udp () =
         Config.udpTarget get |> ignore
         let ep = Config.endpoint "本地" (get "UdpAddress") (get "UdpPort")
+        check (Network("UDP",ep))
+        binding <- Some(Network("UDP",ep))
         let socket = new UdpClient(ep.AddressFamily, ExclusiveAddressUse=true)
         try socket.Client.Bind ep
         with _ ->
@@ -65,6 +78,9 @@ type Device(data: Settings, save: unit -> unit) =
                 log "接收" (string packet.RemoteEndPoint) packet.Buffer
         }
 
+    member internal _.Data = data
+    member internal _.Binding = if active.IsSome then binding else None
+    member _.Summary = get "Mode" + " " + get "UdpAddress" + ":" + get "UdpPort"
     member _.Get key = get key
     member _.Set(key,value) =
         if active.IsSome then invalidOp "请先关闭设备"
@@ -118,11 +134,16 @@ type Fleet(path: string) =
         let temp = path + ".tmp"
         File.WriteAllText(temp,JsonSerializer.Serialize items)
         File.Move(temp,path,true)
-    let make data = Device(data,save)
-    let devices = ResizeArray(items |> Seq.map make)
+    let devices = ResizeArray<Device>()
+    let check (resource:Binding) =
+        for d in devices do
+            if d.Binding |> Option.exists resource.Overlaps then
+                invalidOp $"{d.Summary} 正由 {d.Name} 使用，请先关闭或更换配置"
+    let make data = Device(data,save,check)
+    do for item in items do devices.Add(make item)
+    member _.LayoutFile = path + ".layout"
     member _.Devices = devices.ToArray()
-    member _.Add name =
-        let data = Settings()
+    member private _.Insert(name,data:Settings) =
         data["Name"] <- name
         data["Id"] <- Guid.NewGuid().ToString("N")
         let device = make data
@@ -130,6 +151,14 @@ type Fleet(path: string) =
         devices.Add device
         save()
         device
+    member this.Add name = this.Insert(name,Settings())
+    member this.Copy (d:Device) = this.Insert(d.Name+" 副本",Settings(d.Data))
+    member _.Delete (d:Device) = task {
+        do! d.Close()
+        devices.Remove d |> ignore
+        items.Remove d.Data |> ignore
+        save()
+    }
     interface IDisposable with
         member _.Dispose() =
             for device in devices do device.Close().GetAwaiter().GetResult()
