@@ -108,3 +108,20 @@ let ``主动发送仅限默认目标，过期的回复失效`` () = task {
     let! _ = Assert.ThrowsAnyAsync<OperationCanceledException>(fun () -> input.Reply [|1uy|])
     Assert.False(a.Client.Poll(50000,SelectMode.SelectRead))
 }
+
+[<Fact>]
+let ``日志导出保留原始字节，清空只影响选定设备`` () = task {
+    use page = new Fleet(path())
+    let d = page.Add "日志"
+    let port = freePort()
+    d.Set("UdpPort",string port)
+    d.Open()
+    use source = new UdpClient(local 0)
+    source.Send([|0uy;255uy|],local port) |> ignore
+    wait (fun () -> d.Received=1L)
+    do! d.Close()
+    Assert.Contains("00FF",d.ExportLog())
+    d.ClearLog()
+    Assert.Empty d.Logs
+    Assert.Equal(1L,d.Received)
+}

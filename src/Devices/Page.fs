@@ -10,6 +10,7 @@ open Avalonia.FuncUI.VirtualDom
 open Avalonia.Layout
 open Avalonia.Media
 open Avalonia.Threading
+open Avalonia.Platform.Storage
 open MyDebugTools.Contracts
 
 module Ui =
@@ -42,7 +43,59 @@ module Ui =
         panel.Children.Add content
         panel
 
+    let saveFile (owner: Control) name content report = task {
+        try
+            let! file = (TopLevel.GetTopLevel owner).StorageProvider.SaveFilePickerAsync(FilePickerSaveOptions(SuggestedFileName=name))
+            if not (isNull file) then
+                use! stream = file.OpenWriteAsync()
+                stream.SetLength 0L
+                use writer = new StreamWriter(stream)
+                writer.Write(content():string)
+                writer.Flush()
+                report ("已导出 " + file.Name)
+        with e -> report e.Message
+    }
+
 open Ui
+
+type LogView(d:Device,report) =
+    let rows = Collections.ObjectModel.ObservableCollection<string>()
+    let view = ListBox(ItemsSource=rows,FontFamily=FontFamily("Consolas"))
+    let count = TextBlock(VerticalAlignment=VerticalAlignment.Center)
+    let mutable last = -1L
+    let mutable text = false
+    let mutable follow = true
+    let display = Button(Content="切换文本")
+    let pause = Button(Content="暂停跟随")
+    let export = button "导出日志" (fun () -> saveFile view "device-log.txt" d.ExportLog report |> ignore)
+    let clear = button "清空日志" d.ClearLog
+    let panel = dock (row [title "设备日志";count;display;pause;export;clear]) view
+    let update () =
+        let revision,dropped = d.LogVersion
+        if last <> revision then
+            let entries = d.Logs
+            let added = min entries.Length (int (min 2000L (revision-last)))
+            if last < 0L || entries.Length=0 then rows.Clear()
+            while rows.Count > entries.Length-added do rows.RemoveAt 0
+            for i = rows.Count to entries.Length-1 do rows.Add(entries[i].Format text)
+            last <- revision
+            count.Text <- $"{rows.Count}/2000 条 · 已淘汰 {dropped}"
+            if follow && rows.Count>0 then view.ScrollIntoView(rows.Count-1)
+    do
+        AutomationProperties.SetName(view,"设备日志")
+        ScrollViewer.SetHorizontalScrollBarVisibility(view,Primitives.ScrollBarVisibility.Auto)
+        display.Click.Add(fun _ ->
+            text <- not text
+            display.Content <- if text then "切换 HEX" else "切换文本"
+            last <- -1L
+            update())
+        pause.Click.Add(fun _ ->
+            follow <- not follow
+            pause.Content <- if follow then "暂停跟随" else "恢复跟随"
+            if follow && rows.Count>0 then view.ScrollIntoView(rows.Count-1))
+    member _.Panel = panel
+    member _.Update() = update()
+
 
 type DevicePage(fleet: Fleet) =
     let status = TextBlock(TextWrapping=TextWrapping.Wrap)
@@ -54,6 +107,7 @@ type DevicePage(fleet: Fleet) =
             status.Text <- ""
             action()
         with e -> status.Text <- e.Message
+    let logViews = Collections.Generic.Dictionary<Device,LogView>()
     let list = StackPanel(Spacing=6.)
     let body = Grid(ColumnDefinitions=ColumnDefinitions("250,6,*"))
     let split = Grid(RowDefinitions=RowDefinitions("*,6,220"))
@@ -122,28 +176,24 @@ type DevicePage(fleet: Fleet) =
             let delete () = task {
                 try
                     do! fleet.Delete d
+                    logViews.Remove(d) |> ignore
                     select (fleet.Devices |> Array.tryHead)
                 with e -> status.Text <- e.Message
             }
             notice.Children.Add(row [
                 TextBlock(Text= $"将关闭并删除 {d.Name} 的设置和日志")
                 button "确认删除" (fun () -> delete() |> ignore); button "取消" cancel ]))
-        let log = TextBox(IsReadOnly=true,AcceptsReturn=true,FontFamily=FontFamily("Consolas"))
-        AutomationProperties.SetName(log,"设备日志")
-        let mutable last = -1L
+        if not (logViews.ContainsKey d) then logViews[d] <- LogView(d,fun msg -> status.Text <- msg)
+        let log = logViews[d]
         refresh <- fun () ->
             state.Text <- $"{d.Name}   ·   {d.State}   ·   收 {d.Received} · 发 {d.Sent} 次"
             fields.IsEnabled <- not d.Running
             power.Content <- if d.Running then "关闭" else "开启"
             power.IsEnabled <- d.State <> "关闭中"
-            if last <> d.Received then
-                last <- d.Received
-                log.Text <- d.Logs |> Array.map (fun e ->
-                    let time = e.Time.ToString("HH:mm:ss.fff")
-                    $"{time}   {e.Kind}   {e.Peer}   {e.Bytes.Length} B   {Convert.ToHexString e.Bytes}") |> String.concat Environment.NewLine
+            log.Update()
         refresh()
         editor.Content <- ScrollViewer(Content=stack [row [power;state;copy;remove];fields])
-        details.Content <- dock (title "设备日志") log
+        details.Content <- log.Panel
 
     let create = button "新建设备" (fun () -> attempt (fun () ->
         select (Some(fleet.Add $"设备 {fleet.Devices.Length+1}"))))

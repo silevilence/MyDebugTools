@@ -12,6 +12,13 @@ open MyDebugTools.Contracts
 
 type Settings = Dictionary<string,string>
 type Entry = { Time: DateTimeOffset; Kind: string; Peer: string; Bytes: byte[] }
+    with
+    member e.Format text =
+        let value =
+            if text then Text.Encoding.UTF8.GetString(e.Bytes).ReplaceLineEndings("↵")
+            else Convert.ToHexString e.Bytes
+        let stamp = e.Time.ToString("yyyy-MM-dd HH:mm:ss.fff")
+        $"{stamp}   {e.Kind}   {e.Peer}   {e.Bytes.Length} B   {value}"
 
 module Config =
     let defaults = dict [
@@ -52,6 +59,8 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
     let mutable binding = None
     let get = Config.get data
     let logs = Queue<Entry>()
+    let mutable generation = 0L
+    let mutable dropped = 0
     let mutable sent = 0L
     let mutable received = 0L
     let mutable state = "已关闭"
@@ -62,7 +71,10 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             if kind = "发送" then sent <- sent + 1L
             if kind = "接收" then received <- received + 1L
             logs.Enqueue {Time=DateTimeOffset.Now;Kind=kind;Peer=peer;Bytes=bytes}
-            if logs.Count > 2000 then logs.Dequeue() |> ignore)
+            generation <- generation + 1L
+            if logs.Count > 2000 then
+                logs.Dequeue() |> ignore
+                dropped <- dropped + 1)
     let udp () =
         let target = Config.udpTarget get
         let ep = Config.endpoint "本地" (get "UdpAddress") (get "UdpPort")
@@ -103,6 +115,13 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
     member _.Sent = lock logs (fun () -> sent)
     member _.Received = lock logs (fun () -> received)
     member _.Logs = lock logs logs.ToArray
+    member _.LogVersion = lock logs (fun () -> generation,dropped)
+    member _.ClearLog() =
+        lock logs (fun () ->
+            logs.Clear()
+            dropped <- 0
+            generation <- generation + 1L)
+    member this.ExportLog() = this.Logs |> Array.map _.Format(false) |> String.concat Environment.NewLine
     member _.Running = active.IsSome
     member _.State = state
     member _.Open() =
