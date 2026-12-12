@@ -103,6 +103,43 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
                 do! session.Receive(route packet.RemoteEndPoint,packet.Buffer)
         }
 
+    let mutable cached: (SimulationProtocol * ProtocolInstance) option = None
+    let release () =
+        let previous = cached
+        cached <- None
+        previous |> Option.iter (fun (_,p) -> p.Dispose())
+    let resolve () =
+        let id = get "Protocol"
+        if id="" then ProtocolInstance.create (fun _ -> Task.CompletedTask)
+        else
+            match cached with
+            | Some(_,instance) -> instance
+            | None ->
+                match available() |> Array.tryFind (fun p -> p.Id=id) with
+                | None -> invalidOp $"协议 {id} 不可用，请在插件管理检查版本或改选仅接收"
+                | Some p ->
+                    let key = "Settings:"+id
+                    let instance = p.Create {
+                        Read=fun () -> get key
+                        Save=fun value ->
+                            let old = get key
+                            data[key] <- value
+                            try save()
+                            with _ ->
+                                data[key] <- old
+                                reraise()
+                        Running=fun () -> active.IsSome
+                    }
+                    cached <- Some(p,instance)
+                    instance
+
+    member _.Panel() = (resolve()).Panel()
+    member _.Release() = release()
+    member _.RefreshProtocol() =
+        match cached with
+        | Some(p,_) when not (available() |> Array.exists (fun other -> obj.ReferenceEquals(p,other))) ->
+            release()
+        | _ -> ()
     member internal _.Data = data
     member internal _.Binding = if active.IsSome then binding else None
     member _.Peers = channel |> Option.map (fun c -> c.Peers()) |> Option.defaultValue [||]
@@ -115,6 +152,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
     member _.Get key = get key
     member _.Set(key,value) =
         if active.IsSome then invalidOp "请先关闭设备"
+        if key="Protocol" && get key<>value then release()
         data[key] <- value
         save()
     member _.Name = get "Name"
@@ -135,15 +173,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
         if active.IsSome then invalidOp "设备已开启"
         try
             if String.IsNullOrWhiteSpace(get "Name") then invalidOp "请填写设备名称"
-            let protocol = get "Protocol"
-            let instance =
-                if protocol = "" then ProtocolInstance.create (fun _ -> Task.CompletedTask)
-                else
-                    match available() |> Array.tryFind (fun p -> p.Id=protocol) with
-                    | None -> invalidOp "协议不可用，请检查插件或改选仅接收"
-                    | Some p -> p.Create {Read=fun () -> get ("Settings:"+protocol)
-                                          Save=fun value -> data["Settings:"+protocol] <- value; save()
-                                          Running=fun () -> active.IsSome}
+            let instance = resolve()
             binding <- None
             let resource,run =
                 match get "Mode" with
@@ -169,7 +199,6 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
                 let failed = not stop.IsCancellationRequested
                 stop.Cancel()
                 do! instance.Stop()
-                instance.Dispose()
                 if failed then
                     active <- None
                     stop.Dispose()
@@ -223,10 +252,13 @@ type Fleet(path: string, ?protocols:unit -> SimulationProtocol array) =
     member this.Copy (d:Device) = this.Insert(d.Name+" 副本",Settings(d.Data))
     member _.Delete (d:Device) = task {
         do! d.Close()
+        d.Release()
         devices.Remove d |> ignore
         items.Remove d.Data |> ignore
         save()
     }
     interface IDisposable with
         member _.Dispose() =
-            for device in devices do device.Close().GetAwaiter().GetResult()
+            for device in devices do
+                device.Close().GetAwaiter().GetResult()
+                device.Release()

@@ -195,8 +195,19 @@ type DevicePage(fleet: Fleet) =
         AutomationProperties.SetName(picker,"模拟协议")
         picker.SelectedIndex <- protocols |> Array.tryFindIndex (fun (id,_) -> id=d.Get "Protocol") |> Option.defaultValue -1
         picker.PlaceholderText <- "协议不可用"
+        let protocolPanel = ContentControl()
+        let displayPanel () =
+            try
+                protocolPanel.Content <-
+                    match d.Panel() with
+                    | Some panel -> panel
+                    | None ->
+                        let hint = if d.Get "Protocol"="" then "只接收并记录数据" else "按原始字节回复本次发送方"
+                        TextBlock(Text=hint,Opacity=0.75) :> Control
+            with e -> protocolPanel.Content <- TextBlock(Text=e.Message,TextWrapping=TextWrapping.Wrap)
+        displayPanel()
         picker.SelectionChanged.Add(fun _ ->
-            if picker.SelectedIndex>=0 then attempt (fun () -> d.Set("Protocol",fst protocols[picker.SelectedIndex])))
+            if picker.SelectedIndex>=0 then attempt (fun () -> d.Set("Protocol",fst protocols[picker.SelectedIndex]); displayPanel()))
         let fields = stack [
             row [input "Name" "设备名称";choose "Mode" "通信方式" ["UDP";"串口";"TCP Client";"TCP Server"]]
             connection
@@ -231,7 +242,7 @@ type DevicePage(fleet: Fleet) =
             power.IsEnabled <- d.State <> "关闭中"
             log.Update()
         refresh()
-        editor.Content <- ScrollViewer(Content=stack [row [power;state;copy;remove];connections;fields])
+        editor.Content <- ScrollViewer(Content=stack [row [power;state;copy;remove];connections;fields;protocolPanel])
         details.Content <- log.Panel
 
     let create = button "新建设备" (fun () -> attempt (fun () ->
@@ -280,7 +291,9 @@ type Plugin() =
             let page = lazy (DevicePage(fleet))
             registry.Publish {
                 PageId="devices";PointId="protocol";Version=1
-                Changed=fun () -> if page.IsValueCreated then page.Value.Reload()
+                Changed=fun () ->
+                    for device in fleet.Devices do device.RefreshProtocol()
+                    if page.IsValueCreated then page.Value.Reload()
                 Affected=fun _ -> [||]
                 StopDevices=fun _ -> Threading.Tasks.Task.CompletedTask
             }

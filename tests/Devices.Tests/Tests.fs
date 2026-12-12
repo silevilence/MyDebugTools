@@ -227,3 +227,28 @@ let ``服务端列出连接，定向发送不广播，断线后拒绝旧标识``
     do! echo b [|6uy|]
     do! d.Close()
 }
+
+[<Fact>]
+let ``面板和运行实例共用参数，副本独立并可恢复`` () =
+    let file = path()
+    let editors = ResizeArray<ProtocolSettings>()
+    let create settings =
+        editors.Add settings
+        ProtocolInstance.create (fun _ -> Task.CompletedTask)
+    let p = { Echo.definition with Id="sample.temperature"; Create=create }
+    let protocols () = [|p|]
+    use page = new Fleet(file,protocols)
+    let a = page.Add "仪表"
+    a.Set("Protocol",p.Id)
+    a.Panel() |> ignore
+    editors[0].Save "v1:21"
+    let b = page.Copy a
+    b.Panel() |> ignore
+    Assert.Equal("v1:21",editors[1].Read())
+    editors[1].Save "v1:30"
+    Assert.Equal("v1:21",editors[0].Read())
+    use restored = new Fleet(file,protocols)
+    restored.Devices[1].Panel() |> ignore
+    Assert.Equal("v1:30",editors[2].Read())
+    use missing = new Fleet(file)
+    Assert.Throws<InvalidOperationException>(fun () -> missing.Devices[0].Open()) |> ignore
