@@ -155,3 +155,42 @@ let ``串口对按空闲间隔分帧并原路回显`` () = task {
         do! d.Close()
         b.Open()
 }
+
+let tcpPort () =
+    use listener = new TcpListener(local 0)
+    listener.Start()
+    (listener.LocalEndpoint :?> IPEndPoint).Port
+
+let accept (listener:TcpListener) = listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds 4.)
+
+let echo (client:TcpClient) (bytes:byte[]) = task {
+    let stream = client.GetStream()
+    do! stream.WriteAsync bytes
+    let result = Array.zeroCreate bytes.Length
+    do! stream.ReadExactlyAsync(result.AsMemory()).AsTask().WaitAsync(TimeSpan.FromSeconds 3.)
+    Assert.Equal<byte>(bytes,result)
+}
+
+[<Fact>]
+let ``TCP 客户端从首次失败重连，手动关闭取消后续重试`` () = task {
+    use page = new Fleet(path())
+    let d = page.Add "客户端"
+    let port = tcpPort()
+    d.Set("Mode","TCP Client")
+    d.Set("RemotePort",string port)
+    d.Set("Retry","开")
+    d.Set("Interval","100")
+    d.Set("Protocol",Echo.definition.Id)
+    d.Open()
+    wait (fun () -> d.State.Contains "重连")
+    use listener = new TcpListener(local port)
+    listener.Start()
+    use! first = accept listener
+    do! echo first [|0uy;1uy|]
+    first.Close()
+    use! second = accept listener
+    do! echo second [|255uy|]
+    do! d.Close()
+    do! Task.Delay 250
+    Assert.False(listener.Pending())
+}

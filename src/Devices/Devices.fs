@@ -11,56 +11,6 @@ open System.Threading
 open System.Threading.Tasks
 open MyDebugTools.Contracts
 
-type Settings = Dictionary<string,string>
-type Entry = { Time: DateTimeOffset; Kind: string; Peer: string; Bytes: byte[] }
-    with
-    member e.Format text =
-        let value =
-            if text then Text.Encoding.UTF8.GetString(e.Bytes).ReplaceLineEndings("↵")
-            else Convert.ToHexString e.Bytes
-        let stamp = e.Time.ToString("yyyy-MM-dd HH:mm:ss.fff")
-        $"{stamp}   {e.Kind}   {e.Peer}   {e.Bytes.Length} B   {value}"
-
-module Config =
-    let defaults = dict [
-        "Mode","UDP"; "UdpAddress","127.0.0.1"; "UdpPort","9000"
-        "Port",""; "Baud","9600"; "Bits","8"; "Parity","None"; "Stop","One"
-        "Flow","None"; "DTR","关"; "RTS","关"; "Gap","30"
-        "Target",""; "TargetPort",""
-    ]
-    let get (data: Settings) key =
-        match data.TryGetValue key with
-        | true, v -> v
-        | _ -> if defaults.ContainsKey key then defaults[key] else ""
-
-    let number label min max (value: string) =
-        match Int32.TryParse value with
-        | true, n when n >= min && n <= max -> n
-        | _ -> invalidOp $"{label}须在 {min} 至 {max} 之间"
-
-    let endpoint label (address: string) port =
-        match IPAddress.TryParse address with
-        | true, ip -> IPEndPoint(ip, number (label + "端口") 1 65535 port)
-        | _ -> invalidOp $"{label}地址须填写 IP 地址"
-
-    let udpTarget get =
-        match get "Target", get "TargetPort" with
-        | "", "" -> None
-        | a, p -> Some(endpoint "默认目标" a p)
-
-type Binding =
-    | Serial of string
-    | Network of string * IPEndPoint
-
-    member x.Overlaps y =
-        match x,y with
-        | Serial a, Serial b -> String.Equals(a,b,StringComparison.OrdinalIgnoreCase)
-        | Network(p,a), Network(q,b) ->
-            let any ip = ip = IPAddress.Any || ip = IPAddress.IPv6Any
-            p=q && a.Port=b.Port && a.AddressFamily=b.AddressFamily &&
-                (a.Address=b.Address || any a.Address || any b.Address)
-        | _ -> false
-
 type Device(data: Settings, save: unit -> unit, check: Binding -> unit, available: unit -> SimulationProtocol array) =
     let mutable binding = None
     let get = Config.get data
@@ -81,6 +31,9 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             if logs.Count > 2000 then
                 logs.Dequeue() |> ignore
                 dropped <- dropped + 1)
+    let reserve resource =
+        check resource
+        binding <- Some resource
     let serial () =
         let name = get "Port"
         check (Serial name)
@@ -151,7 +104,11 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
 
     member internal _.Data = data
     member internal _.Binding = if active.IsSome then binding else None
-    member _.Summary = if get "Mode"="串口" then get "Port" + " · " + get "Baud" else get "Mode" + " " + get "UdpAddress" + ":" + get "UdpPort"
+    member _.Summary =
+        match get "Mode" with
+        | "TCP Client" -> "连接 " + get "Host" + ":" + get "RemotePort"
+        | "串口" -> get "Port" + " · " + get "Baud"
+        | _ -> get "Mode" + " " + get "UdpAddress" + ":" + get "UdpPort"
     member _.Get key = get key
     member _.Set(key,value) =
         if active.IsSome then invalidOp "请先关闭设备"
@@ -184,8 +141,10 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
                     | Some p -> p.Create {Read=fun () -> get ("Settings:"+protocol)
                                           Save=fun value -> data["Settings:"+protocol] <- value; save()
                                           Running=fun () -> active.IsSome}
+            binding <- None
             let resource,run =
                 match get "Mode" with
+                | "TCP Client" -> Tcp.client get reserve (fun s -> state <- s) log
                 | "串口" -> serial()
                 | "UDP" -> udp()
                 | _ -> invalidOp "通信方式不可用"

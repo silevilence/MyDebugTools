@@ -166,10 +166,15 @@ type DevicePage(fleet: Fleet) =
                 if box.SelectedIndex>=0 && d.Get key <> values[box.SelectedIndex] then
                     attempt (fun () ->
                         d.Set(key,values[box.SelectedIndex])
-                        if key="Mode" || key="Flow" then select current))
+                        if key="Mode" || key="Flow" || key="Retry" then select current))
             stack [TextBlock(Text=label);box]
         let connection =
             match d.Get "Mode" with
+            | "TCP Client" ->
+                row [input "Host" "远端主机"; input "RemotePort" "远端端口"
+                     input "LocalIP" "本地 IP（可选）"; input "LocalPort" "本地端口（可选）"
+                     input "Timeout" "连接超时 (ms)"; choose "Retry" "自动重连" ["关";"开"]
+                     if d.Get "Retry"="开" then input "Interval" "重试间隔 (ms)"]
             | "串口" ->
                 row [
                     choose "Port" "串口" (Ports.SerialPort.GetPortNames())
@@ -191,7 +196,7 @@ type DevicePage(fleet: Fleet) =
         picker.SelectionChanged.Add(fun _ ->
             if picker.SelectedIndex>=0 then attempt (fun () -> d.Set("Protocol",fst protocols[picker.SelectedIndex])))
         let fields = stack [
-            row [input "Name" "设备名称";choose "Mode" "通信方式" ["UDP";"串口"]]
+            row [input "Name" "设备名称";choose "Mode" "通信方式" ["UDP";"串口";"TCP Client"]]
             connection
             row [TextBlock(Text="模拟协议",VerticalAlignment=VerticalAlignment.Center);picker] ]
         let state = TextBlock(VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap)
