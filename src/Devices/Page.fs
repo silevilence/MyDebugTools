@@ -170,6 +170,8 @@ type DevicePage(fleet: Fleet) =
             stack [TextBlock(Text=label);box]
         let connection =
             match d.Get "Mode" with
+            | "TCP Server" ->
+                row [input "ListenIP" "监听 IP"; input "ListenPort" "监听端口"; input "Limit" "最大连接数"]
             | "TCP Client" ->
                 row [input "Host" "远端主机"; input "RemotePort" "远端端口"
                      input "LocalIP" "本地 IP（可选）"; input "LocalPort" "本地端口（可选）"
@@ -196,10 +198,11 @@ type DevicePage(fleet: Fleet) =
         picker.SelectionChanged.Add(fun _ ->
             if picker.SelectedIndex>=0 then attempt (fun () -> d.Set("Protocol",fst protocols[picker.SelectedIndex])))
         let fields = stack [
-            row [input "Name" "设备名称";choose "Mode" "通信方式" ["UDP";"串口";"TCP Client"]]
+            row [input "Name" "设备名称";choose "Mode" "通信方式" ["UDP";"串口";"TCP Client";"TCP Server"]]
             connection
             row [TextBlock(Text="模拟协议",VerticalAlignment=VerticalAlignment.Center);picker] ]
         let state = TextBlock(VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap)
+        let connections = TextBlock(TextWrapping=TextWrapping.Wrap)
         let power = toggle d
         let copy = button "复制" (fun () -> attempt (fun () -> select (Some(fleet.Copy d))))
         let remove = button "删除" (fun () ->
@@ -219,12 +222,16 @@ type DevicePage(fleet: Fleet) =
         let log = logViews[d]
         refresh <- fun () ->
             state.Text <- $"{d.Name}   ·   {d.State}   ·   收 {d.Received} · 发 {d.Sent} 次"
+            connections.IsVisible <- d.Get "Mode"="TCP Server" && d.Running
+            if connections.IsVisible then
+                let peers = d.Peers
+                connections.Text <- $"当前连接 {peers.Length}   " + (peers |> Array.map _.Address |> String.concat "   ·   ")
             fields.IsEnabled <- not d.Running
             power.Content <- if d.Running then "关闭" else "开启"
             power.IsEnabled <- d.State <> "关闭中"
             log.Update()
         refresh()
-        editor.Content <- ScrollViewer(Content=stack [row [power;state;copy;remove];fields])
+        editor.Content <- ScrollViewer(Content=stack [row [power;state;copy;remove];connections;fields])
         details.Content <- log.Panel
 
     let create = button "新建设备" (fun () -> attempt (fun () ->

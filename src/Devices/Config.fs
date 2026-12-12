@@ -24,6 +24,7 @@ type Entry = { Time: DateTimeOffset; Kind: string; Peer: string; Bytes: byte[] }
 module Config =
     let defaults = dict [
         "Mode","UDP"; "UdpAddress","127.0.0.1"; "UdpPort","9000"
+        "ListenIP","127.0.0.1"; "ListenPort","9000"; "Limit","32"
         "Host","127.0.0.1"; "RemotePort","9000"; "LocalIP",""; "LocalPort",""
         "Timeout","5000";"Retry","关";"Interval","2000"
         "Port",""; "Baud","9600"; "Bits","8"; "Parity","None"; "Stop","One"

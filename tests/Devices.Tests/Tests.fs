@@ -194,3 +194,36 @@ let ``TCP 客户端从首次失败重连，手动关闭取消后续重试`` () =
     do! Task.Delay 250
     Assert.False(listener.Pending())
 }
+
+[<Fact>]
+let ``服务端列出连接，定向发送不广播，断线后拒绝旧标识`` () = task {
+    let ready = TaskCompletionSource<DeviceChannel>()
+    let create _ =
+        { ProtocolInstance.create (fun input -> input.Reply input.Bytes) with
+            Start=fun channel -> ready.SetResult channel }
+    let p = {Echo.definition with Create=create}
+    use page = new Fleet(path(),fun () -> [|p|])
+    let d = page.Add "服务端"
+    let port = tcpPort()
+    d.Set("Mode","TCP Server")
+    d.Set("ListenPort",string port)
+    d.Set("Protocol",p.Id)
+    d.Open()
+    use a = new TcpClient()
+    use b = new TcpClient()
+    do! a.ConnectAsync(IPAddress.Loopback,port)
+    do! b.ConnectAsync(IPAddress.Loopback,port)
+    let! ch = ready.Task.WaitAsync(TimeSpan.FromSeconds 2.)
+    wait (fun () -> ch.Peers().Length=2)
+    let! _ = Task.WhenAll(echo a [|0uy|],echo b [|255uy|])
+    let key = (ch.Peers() |> Array.find (fun p -> p.Address.StartsWith(string (local (a.Client.LocalEndPoint :?> IPEndPoint).Port)+" "))).Key
+    do! ch.Send key [|3uy|]
+    a.ReceiveTimeout <- 2000
+    Assert.Equal(3,a.GetStream().ReadByte())
+    Assert.False(b.Client.Poll(50000,SelectMode.SelectRead))
+    a.Close()
+    wait (fun () -> ch.Peers().Length=1)
+    let! _ = Assert.ThrowsAsync<InvalidOperationException>(fun () -> ch.Send key [|4uy|])
+    do! echo b [|6uy|]
+    do! d.Close()
+}

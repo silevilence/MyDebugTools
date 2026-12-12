@@ -75,3 +75,41 @@ module Tcp =
                     log "重连中" reason [||]
                     do! Task.Delay(interval,token)
         }
+
+    let server get reserve state log =
+        let endpoint = Config.endpoint "监听" (get "ListenIP") (get "ListenPort")
+        let limit = Config.number "最大连接数" 1 65535 (get "Limit")
+        reserve (Network("TCP",endpoint))
+        let listener = new TcpListener(endpoint, ExclusiveAddressUse=true)
+        try listener.Start()
+        with _ ->
+            listener.Stop()
+            reraise()
+        state "监听中"
+        listener :> IDisposable, fun (session:Session) -> task {
+            use group = CancellationTokenSource.CreateLinkedTokenSource session.Channel.Cancellation
+            let token = group.Token
+            let clients = ResizeArray<Task>()
+            let serve (socket:TcpClient) = task {
+                use client = socket
+                let source = string client.Client.RemoteEndPoint
+                log "已连接" source [||]
+                try do! connection session client token
+                with e ->
+                    if not token.IsCancellationRequested then log "连接错误" (source+" · "+e.Message) [||]
+                log "断开" source [||]
+            }
+            let mutable failure = None
+            try
+                while not token.IsCancellationRequested do
+                    let! socket = listener.AcceptTcpClientAsync token
+                    clients.RemoveAll(fun t -> t.IsCompleted) |> ignore
+                    if clients.Count >= limit then
+                        log "已达连接上限" (string socket.Client.RemoteEndPoint) [||]
+                        socket.Dispose()
+                    else clients.Add(serve socket)
+            with e -> failure <- Some e
+            group.Cancel()
+            do! Task.WhenAll clients
+            failure |> Option.iter raise
+        }

@@ -21,6 +21,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
     let mutable received = 0L
     let mutable state = "已关闭"
     let mutable active: CancellationTokenSource option = None
+    let mutable channel: DeviceChannel option = None
     let mutable worker = Task.CompletedTask
     let log kind peer bytes =
         lock logs (fun () ->
@@ -104,8 +105,10 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
 
     member internal _.Data = data
     member internal _.Binding = if active.IsSome then binding else None
+    member _.Peers = channel |> Option.map (fun c -> c.Peers()) |> Option.defaultValue [||]
     member _.Summary =
         match get "Mode" with
+        | "TCP Server" -> "监听 " + get "ListenIP" + ":" + get "ListenPort"
         | "TCP Client" -> "连接 " + get "Host" + ":" + get "RemotePort"
         | "串口" -> get "Port" + " · " + get "Baud"
         | _ -> get "Mode" + " " + get "UdpAddress" + ":" + get "UdpPort"
@@ -144,6 +147,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             binding <- None
             let resource,run =
                 match get "Mode" with
+                | "TCP Server" -> Tcp.server get reserve (fun s -> state <- s) log
                 | "TCP Client" -> Tcp.client get reserve (fun s -> state <- s) log
                 | "串口" -> serial()
                 | "UDP" -> udp()
@@ -154,12 +158,14 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
                 let session = Session(get "Id",get "Mode",instance,stop.Token,log)
                 try
                     use _resource = resource
+                    channel <- Some session.Channel
                     instance.Start session.Channel
                     do! run session
                 with e ->
                     if not stop.IsCancellationRequested then
                         state <- "通信失败 · " + e.Message
                         log "错误" state [||]
+                channel <- None
                 let failed = not stop.IsCancellationRequested
                 stop.Cancel()
                 do! instance.Stop()
