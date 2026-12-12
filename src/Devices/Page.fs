@@ -113,11 +113,16 @@ type DevicePage(fleet: Fleet) =
     let split = Grid(RowDefinitions=RowDefinitions("*,6,220"))
     let editor = ContentControl(HorizontalContentAlignment=HorizontalAlignment.Stretch)
     let mutable current: Device option = None
+    let mutable updateProtocols = ignore
     let mutable updateRows = ignore
     let notice = StackPanel(Spacing=6.)
     let toggle (d:Device) =
         button "开启" (fun () ->
-            if d.Running then d.Close() |> ignore
+            if d.Running then
+                task {
+                    try do! d.Close()
+                    with e -> status.Text <- e.Message
+                } |> ignore
             else attempt d.Open)
     let saveLayout () =
         attempt (fun () ->
@@ -131,6 +136,7 @@ type DevicePage(fleet: Fleet) =
         details.Content <- null
         split.IsVisible <- device.IsSome
         refresh <- ignore
+        updateProtocols <- ignore
         device |> Option.iter show
         list.Children.Clear()
         let updates = [
@@ -168,15 +174,26 @@ type DevicePage(fleet: Fleet) =
                         d.Set(key,values[box.SelectedIndex])
                         if key="Mode" || key="Flow" || key="Retry" then select current))
             stack [TextBlock(Text=label);box]
+        let advanced caption (items: Control list) =
+            Expander(Header=caption,Content=row items,IsExpanded=(body.Bounds.Width>=960.))
+        let fieldError = TextBlock(TextWrapping=TextWrapping.Wrap)
+        let validate () =
+            try
+                Config.validate d.Get
+                fieldError.Text <- ""
+            with e -> fieldError.Text <- e.Message
+            fieldError.IsVisible <- not (String.IsNullOrEmpty fieldError.Text)
         let connection =
             match d.Get "Mode" with
             | "TCP Server" ->
-                row [input "ListenIP" "监听 IP"; input "ListenPort" "监听端口"; input "Limit" "最大连接数"]
+                row [input "ListenIP" "监听 IP"; input "ListenPort" "监听端口"; input "Limit" "最大连接数"] :> Control
             | "TCP Client" ->
-                row [input "Host" "远端主机"; input "RemotePort" "远端端口"
-                     input "LocalIP" "本地 IP（可选）"; input "LocalPort" "本地端口（可选）"
-                     input "Timeout" "连接超时 (ms)"; choose "Retry" "自动重连" ["关";"开"]
-                     if d.Get "Retry"="开" then input "Interval" "重试间隔 (ms)"]
+                stack [
+                    row [input "Host" "远端主机"; input "RemotePort" "远端端口"
+                         input "Timeout" "连接超时 (ms)"; choose "Retry" "自动重连" ["关";"开"]
+                         if d.Get "Retry"="开" then input "Interval" "重试间隔 (ms)"]
+                    advanced "本地绑定" [input "LocalIP" "本地 IP（可选）"; input "LocalPort" "本地端口（可选）"]
+                ] :> Control
             | "串口" ->
                 row [
                     choose "Port" "串口" (Ports.SerialPort.GetPortNames())
@@ -184,13 +201,20 @@ type DevicePage(fleet: Fleet) =
                     input "Baud" "波特率"; choose "Bits" "数据位" ["5";"6";"7";"8"]
                     choose "Parity" "校验位" (Enum.GetNames<Ports.Parity>())
                     choose "Stop" "停止位" ["One";"OnePointFive";"Two"]
-                    choose "Flow" "流控" (Enum.GetNames<Ports.Handshake>())
-                    choose "DTR" "DTR" ["开";"关"]
-                    if not ((d.Get "Flow").Contains "RequestToSend") then choose "RTS" "RTS" ["开";"关"]
-                    input "Gap" "分帧空闲间隔 (ms)" ]
-            | _ -> row [input "UdpAddress" "UDP 本地地址";input "UdpPort" "本地端口"
-                        input "Target" "默认目标 IP（可选）";input "TargetPort" "目标端口（可选）"]
-        let protocols = Array.append [|"","仅接收"|] (fleet.Protocols |> Array.map (fun p -> p.Id,p.Title))
+                    input "Gap" "分帧空闲间隔 (ms)"
+                    advanced "流控与控制信号" [
+                        choose "Flow" "流控" (Enum.GetNames<Ports.Handshake>())
+                        choose "DTR" "DTR" ["开";"关"]
+                        if not ((d.Get "Flow").Contains "RequestToSend") then choose "RTS" "RTS" ["开";"关"] ]
+                ] :> Control
+            | _ ->
+                stack [
+                    row [input "UdpAddress" "UDP 本地地址";input "UdpPort" "本地端口"]
+                    advanced "主动发送目标（可选）" [input "Target" "默认目标 IP";input "TargetPort" "目标端口"]
+                ] :> Control
+        let choices () = Array.append [|"","仅接收"|] (fleet.Protocols |> Array.map (fun p -> p.Id,p.Title))
+        let mutable protocols = choices()
+        let mutable updating = false
         let picker = ComboBox(ItemsSource=Array.map snd protocols, MinWidth=160.)
         AutomationProperties.SetName(picker,"模拟协议")
         picker.SelectedIndex <- protocols |> Array.tryFindIndex (fun (id,_) -> id=d.Get "Protocol") |> Option.defaultValue -1
@@ -202,15 +226,31 @@ type DevicePage(fleet: Fleet) =
                     match d.Panel() with
                     | Some panel -> panel
                     | None ->
-                        let hint = if d.Get "Protocol"="" then "只接收并记录数据" else "按原始字节回复本次发送方"
+                        let hint =
+                            match d.Get "Protocol" with
+                            | "" -> "只接收并记录数据"
+                            | "devices.echo" -> "按原始字节回复本次发送方"
+                            | _ -> "此协议没有专属面板"
                         TextBlock(Text=hint,Opacity=0.75) :> Control
             with e -> protocolPanel.Content <- TextBlock(Text=e.Message,TextWrapping=TextWrapping.Wrap)
         displayPanel()
+        updateProtocols <- fun () ->
+            let wasPresent = picker.SelectedIndex>=0
+            updating <- true
+            protocols <- choices()
+            picker.ItemsSource <- Array.map snd protocols
+            picker.SelectedIndex <- protocols |> Array.tryFindIndex (fun (id,_) -> id=d.Get "Protocol") |> Option.defaultValue -1
+            updating <- false
+            if wasPresent <> (picker.SelectedIndex>=0) then
+                protocolPanel.Content <- null
+                d.RefreshProtocol()
+                displayPanel()
         picker.SelectionChanged.Add(fun _ ->
-            if picker.SelectedIndex>=0 then attempt (fun () -> d.Set("Protocol",fst protocols[picker.SelectedIndex]); displayPanel()))
+            if not updating && picker.SelectedIndex>=0 then attempt (fun () -> d.Set("Protocol",fst protocols[picker.SelectedIndex]); displayPanel()))
         let fields = stack [
             row [input "Name" "设备名称";choose "Mode" "通信方式" ["UDP";"串口";"TCP Client";"TCP Server"]]
             connection
+            fieldError
             row [TextBlock(Text="模拟协议",VerticalAlignment=VerticalAlignment.Center);picker] ]
         let state = TextBlock(VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap)
         let connections = TextBlock(TextWrapping=TextWrapping.Wrap)
@@ -237,6 +277,7 @@ type DevicePage(fleet: Fleet) =
             if connections.IsVisible then
                 let peers = d.Peers
                 connections.Text <- $"当前连接 {peers.Length}   " + (peers |> Array.map _.Address |> String.concat "   ·   ")
+            if not d.Running then validate()
             fields.IsEnabled <- not d.Running
             power.Content <- if d.Running then "关闭" else "开启"
             power.IsEnabled <- d.State <> "关闭中"
@@ -313,7 +354,7 @@ type DevicePage(fleet: Fleet) =
         timer.Tick.Add(fun _ -> updateRows(); refresh())
         root.AttachedToVisualTree.Add(fun _ -> timer.Start())
         root.DetachedFromVisualTree.Add(fun _ -> timer.Stop())
-    member _.Reload() = select current
+    member _.Reload() = updateProtocols()
     member _.Root = root
 
 type Plugin() =
@@ -331,8 +372,8 @@ type Plugin() =
             registry.Publish {
                 PageId="devices";PointId="protocol";Version=1
                 Changed=fun () ->
-                    for device in fleet.Devices do device.RefreshProtocol()
                     if page.IsValueCreated then page.Value.Reload()
+                    for device in fleet.Devices do device.RefreshProtocol()
                 Affected=fun protocol -> affected protocol |> Array.map (fun d -> d.Name+" · "+d.Summary)
                 StopDevices=fun protocol -> task {
                     for d in affected protocol do do! d.Close()

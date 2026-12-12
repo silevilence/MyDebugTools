@@ -18,7 +18,12 @@ type Plugin() =
             | _ -> invalidOp "不支持的温度设置版本，请更新插件"
         let mutable job = Task.CompletedTask
         let bytes () = Encoding.ASCII.GetBytes(string (Volatile.Read &value))
+        let handlers = ResizeArray<IDisposable>()
+        let detach () =
+            for subscription in handlers do subscription.Dispose()
+            handlers.Clear()
         let panel () =
+            detach()
             let label = TextBlock(Text= $"{value} °C")
             let change delta =
                 let next = value + delta
@@ -31,7 +36,9 @@ type Plugin() =
             let view = StackPanel(Spacing=6.)
             view.Children.Add label
             for title,n in ["升温",1; "降温",-1] do
-                view.Children.Add(Button.create [Button.content title; Button.onClick (fun _ -> change n)] |> VirtualDom.create)
+                let control = Button.create [Button.content title] |> VirtualDom.create :?> Button
+                handlers.Add(control.Click.Subscribe(fun _ -> change n))
+                view.Children.Add control
             Some (view :> Control)
         let publish (channel:DeviceChannel) = task {
             try
@@ -44,6 +51,7 @@ type Plugin() =
         }
         { ProtocolInstance.create (fun input -> input.Reply(bytes())) with
             Panel=panel
+            Dispose=detach
             Start=fun channel -> job <- publish channel
             Stop=fun () -> job }
 

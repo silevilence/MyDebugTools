@@ -23,6 +23,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
     let mutable active: CancellationTokenSource option = None
     let mutable channel: DeviceChannel option = None
     let mutable worker = Task.CompletedTask
+    let mutable closing = Task.CompletedTask
     let log kind peer bytes =
         lock logs (fun () ->
             if kind = "发送" then sent <- sent + 1L
@@ -108,6 +109,9 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
         let previous = cached
         cached <- None
         previous |> Option.iter (fun (_,p) -> p.Dispose())
+    let definition id =
+        let source = get ("Owner:"+id)
+        available() |> Array.tryFind (fun p -> p.Id=id && (source="" || owner id=Some source))
     let resolve () =
         let id = get "Protocol"
         if id="" then ProtocolInstance.create (fun _ -> Task.CompletedTask)
@@ -115,8 +119,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             match cached with
             | Some(_,instance) -> instance
             | None ->
-                let source = get ("Owner:"+id)
-                match available() |> Array.tryFind (fun p -> p.Id=id && (source="" || owner id=Some source)) with
+                match definition id with
                 | None -> invalidOp $"协议 {id} 不可用，请在插件管理检查版本或改选仅接收"
                 | Some p ->
                     let key = "Settings:"+id
@@ -134,6 +137,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
                     cached <- Some(p,instance)
                     instance
 
+    member _.Definition = definition (get "Protocol")
     member _.Panel() = (resolve()).Panel()
     member _.Release() = release()
     member _.RefreshProtocol() =
@@ -176,6 +180,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
         if active.IsSome then invalidOp "设备已开启"
         try
             if String.IsNullOrWhiteSpace(get "Name") then invalidOp "请填写设备名称"
+            Config.validate get
             let instance = resolve()
             binding <- None
             let resource,run =
@@ -215,18 +220,28 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
             log "错误" state [||]
             reraise()
 
-    member _.Close() = task {
-        match active with
-        | None -> ()
-        | Some stop ->
-            state <- "关闭中"
-            stop.Cancel()
-            do! worker
-            worker <- Task.CompletedTask
-            active <- None
-            stop.Dispose()
-            state <- "已关闭"
-    }
+    member _.Close() =
+        if closing.IsCompleted then
+            closing <- task {
+                match active with
+                | None -> ()
+                | Some stop ->
+                    state <- "关闭中"
+                    try
+                        if worker.IsFaulted then
+                            let instance = resolve()
+                            worker <- Task.Run(Func<Task>(instance.Stop))
+                        else stop.Cancel()
+                        do! worker
+                        worker <- Task.CompletedTask
+                        active <- None
+                        stop.Dispose()
+                        state <- "已关闭"
+                    with e ->
+                        state <- "关闭失败，可重试 · "+e.Message
+                        return raise e
+            }
+        closing
 
 [<CLIMutable>]
 type DeviceFile = { Version:int; Devices:Settings array }
@@ -282,7 +297,7 @@ type Fleet(path: string, ?protocols:unit -> SimulationProtocol array, ?owner:str
                 match get "Protocol" with
                 | "" -> "仅接收"
                 | id ->
-                    match available() |> Array.tryFind (fun p -> p.Id=id) with
+                    match (make data).Definition with
                     | Some p -> p.Title
                     | None -> id+" 不可用，保留配置"
             let change = if original=name then name else original+" → "+name
@@ -327,5 +342,7 @@ type Fleet(path: string, ?protocols:unit -> SimulationProtocol array, ?owner:str
     interface IDisposable with
         member _.Dispose() =
             for device in devices do
-                device.Close().GetAwaiter().GetResult()
-                device.Release()
+                try device.Close().GetAwaiter().GetResult()
+                with e -> Diagnostics.Trace.TraceError(e.Message)
+                try device.Release()
+                with e -> Diagnostics.Trace.TraceError(e.Message)

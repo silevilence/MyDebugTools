@@ -248,12 +248,12 @@ type Host() =
         if plugins |> Seq.exists (fun p -> p.Id = id && p.Core) then invalidOp "核心插件必须保持启用"
         match active.TryGetValue id with
         | true, handle ->
-            let hadProtocols = protocols.Exists(fun (owner,_) -> owner=id)
+            let removed = protocols.RemoveAll(fun (owner,_) -> owner=id)
+            if removed>0 then
+                for _,point in protocolPoints.Values do point.Changed()
             let hadTabs = dllTabs.Exists(fun (owner, _) -> owner = id)
             Task.Run(fun () -> handle.DisposeAsync().AsTask()).GetAwaiter().GetResult()
             active.Remove id |> ignore
-            if hadProtocols then
-                for _,point in protocolPoints.Values do point.Changed()
             if hadTabs then tabsChanged.Trigger()
         | _ -> ()
 

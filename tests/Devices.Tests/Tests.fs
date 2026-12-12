@@ -271,3 +271,59 @@ let ``导入预览不覆盖重名设备，保留缺失协议的原始设置`` ()
     Assert.Equal("v8:77",copy.Get "Settings:missing")
     Assert.ThrowsAny<Exception>(fun () -> page.Preview("broken") |> ignore) |> ignore
     Assert.Equal(2,page.Devices.Length)
+
+[<Fact>]
+let ``协议停止失败后可以重试，不误报已关闭`` () = task {
+    let mutable calls = 0
+    let create _ =
+        { ProtocolInstance.create (fun _ -> Task.CompletedTask) with
+            Stop=fun () ->
+                calls <- calls+1
+                if calls=1 then invalidOp "停止失败"
+                Task.CompletedTask }
+    let protocol = {Echo.definition with Create=create}
+    use page = new Fleet(path(),fun () -> [|protocol|])
+    let d = page.Add "异常"
+    d.Set("Protocol",protocol.Id)
+    d.Set("UdpPort",string(freePort()))
+    d.Open()
+    let! _ = Assert.ThrowsAsync<InvalidOperationException>(fun () -> d.Close())
+    Assert.True d.Running
+    do! d.Close()
+    Assert.False d.Running
+    Assert.Equal(2,calls)
+}
+
+[<Fact>]
+let ``混合配置导入后全部关闭，TCP 和 UDP 可同号并行`` () = task {
+    use source = new Fleet(path())
+    let port = tcpPort()
+    for mode in ["UDP";"TCP Server";"TCP Client";"串口"] do
+        let d = source.Add mode
+        d.Set("Mode",mode)
+        d.Set("ListenPort",string port)
+        d.Set("UdpPort",string port)
+        d.Set("RemotePort",string port)
+        d.Set("Port","COM1")
+        if mode<>"TCP Client" then d.Set("Protocol",Echo.definition.Id)
+    let file = path()
+    use page = new Fleet(file)
+    page.Import(page.Preview(source.Export source.Devices))
+    let devices = page.Devices
+    Assert.Equal(4,devices.Length)
+    devices[0].Open()
+    devices[1].Open()
+    devices[2].Open()
+    let other = page.Copy devices[2]
+    other.Open()
+    wait (fun () -> devices[1].Peers.Length=2)
+    use peer = new UdpClient(local 0)
+    peer.Send([|42uy|],local port) |> ignore
+    let! got = receive peer
+    Assert.Equal<byte>([|42uy|],got.Buffer)
+    do! devices[0].Close()
+    Assert.Equal(2,devices[1].Peers.Length)
+    use again = new Fleet(file)
+    Assert.All(again.Devices,fun d -> Assert.False d.Running)
+    Assert.Equal("COM1",again.Devices[3].Get "Port")
+}

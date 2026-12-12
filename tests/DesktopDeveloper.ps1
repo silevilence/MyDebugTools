@@ -1,4 +1,4 @@
-function Check-DeveloperMcp {
+function Check-DeveloperMcp([switch]$Devices) {
     foreach ($dll in 'Microsoft.Extensions.DependencyInjection.Abstractions','Microsoft.Extensions.Logging.Abstractions','Microsoft.Extensions.AI.Abstractions','ModelContextProtocol.Core') {
         [void][Reflection.Assembly]::LoadFrom((Resolve-Path "$Publish/$dll.dll").Path)
     }
@@ -73,6 +73,11 @@ function Check-DeveloperMcp {
     $toggle = (Wait-Element '插件开发模式' $checkbox).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($toggle.Current.ToggleState -ne 'Off') { throw 'Expected default off' }
     $toggle.Toggle()
+    if ($Devices) {
+        . "$PSScriptRoot/DesktopDevices.ps1"
+        Check-Devices
+        return
+    }
     Invoke-Control '复制 MCP 连接配置'
     [void](Wait-Element '已复制本机 MCP 连接配置' $label)
     $config = Get-Clipboard -Raw
