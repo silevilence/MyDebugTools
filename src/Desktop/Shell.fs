@@ -725,6 +725,23 @@ type MainWindow() as window =
             if not manager.IsEnabled then
                 e.Cancel <- true
                 closeAfterChange <- true
+            elif not e.Cancel && (host.AffectedDevices "devices").Length>0 then
+                e.Cancel <- true
+                manager.IsEnabled <- false
+                window.IsEnabled <- false
+                task {
+                    do! Threading.Tasks.Task.Yield()
+                    try
+                        do! host.StopDevices "devices"
+                        manager.IsEnabled <- true
+                        window.IsEnabled <- true
+                        window.Close()
+                    with ex ->
+                        manager.IsEnabled <- true
+                        window.IsEnabled <- true
+                        closeAfterChange <- false
+                        actionResult.Text <- "设备停止失败，请重试 · "+ex.GetBaseException().Message
+                } |> ignore
             elif not e.Cancel then
                 try workspace.Save(catalog.FormalEnabled, current)
                 with ex ->

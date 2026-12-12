@@ -65,3 +65,56 @@ function Check-Devices {
         $client.DisposeAsync().AsTask().GetAwaiter().GetResult()
     }
 }
+
+function Check-DeviceRestart {
+    . "$PSScriptRoot/DesktopUx.ps1"
+    Initialize-UxCapture
+    $appProcess.Refresh()
+    $dpi = [MyDebugTools.Tests.UxWindow]::GetDpiForWindow($appProcess.MainWindowHandle)
+    $value = [Windows.Automation.ValuePattern]::Pattern
+    $probe = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
+    $endpoint = $probe.Client.LocalEndPoint
+    $probe.Dispose()
+    Invoke-Control '启用并打开模拟设备'
+    Invoke-Control '新建设备'
+    (Wait-Element '设备名称' $edit).GetCurrentPattern($value).SetValue('重启试验')
+    (Wait-Element '本地端口' $edit).GetCurrentPattern($value).SetValue([string]$endpoint.Port)
+    Start-Sleep -Milliseconds 300
+    Invoke-Control '开启'
+    [void](Wait-Element '关闭' $button)
+    $peer = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
+    try {
+        [void]$peer.Send([byte[]]@(0,255),2,$endpoint)
+        if ($peer.Client.Poll(250000,[Net.Sockets.SelectMode]::SelectRead)) { throw 'Unexpected UDP reply' }
+        [void](Wait-Element '1/2000 条 · 已淘汰 0' $label)
+        Invoke-Control '暂停跟随'
+        Invoke-Control '切换文本'
+        [void](Wait-Element '恢复跟随' $button)
+        Invoke-Control '切换 HEX'
+        Invoke-Control '恢复跟随'
+        Snapshot 'devices'
+        Resize-TestWindow 680 530
+        [void](Wait-Element '新建设备' $button)
+        Start-Sleep -Milliseconds 400
+        Snapshot 'devices-small'
+        Resize-TestWindow 1020 680
+        Invoke-Control '复制'
+        [void](Wait-Element '开启' $button)
+        Invoke-Control '删除'
+        Invoke-Control '确认删除'
+        [void](Wait-Element '关闭' $button)
+        Start-Sleep -Milliseconds 350
+        $errors = $appProcess.StandardError.ReadToEndAsync()
+        $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        if (!$appProcess.WaitForExit(10000)) {throw "Desktop did not close, responding=$($appProcess.Responding)"}
+        if ($appProcess.ExitCode) {throw $errors.Result}
+        Start-Desktop
+        [void](Wait-Element '开启' $button)
+        if ((Wait-Element '设备名称' $edit).GetCurrentPattern($value).Current.Value -ne '重启试验') {throw 'Device name lost'}
+        if ((Wait-Element '本地端口' $edit).GetCurrentPattern($value).Current.Value -ne $endpoint.Port) {throw 'Port lost'}
+        [void](Wait-Element '0/2000 条 · 已淘汰 0' $label)
+        $free = [Net.Sockets.UdpClient]::new($endpoint)
+        $free.Dispose()
+        'PASS desktop create, receive only, log display, narrow window, copy, delete, restart closed'
+    } finally { $peer.Dispose() }
+}

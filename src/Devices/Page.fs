@@ -69,7 +69,15 @@ type LogView(d:Device,report) =
     let pause = Button(Content="暂停跟随")
     let export = button "导出日志" (fun () -> saveFile view "device-log.txt" d.ExportLog report |> ignore)
     let clear = button "清空日志" d.ClearLog
-    let panel = dock (row [title "设备日志";count;display;pause;export;clear]) view
+    let panel =
+        let commands = row [display;pause;export;clear]
+        for item in commands.Children do
+            let b = item :?> Button
+            b.FontSize <- 12.
+            b.Padding <- Thickness(6.,3.)
+            b.MinHeight <- 24.
+            b.Margin <- Thickness(0.,0.,5.,3.)
+        dock (row [title "设备日志";count;commands]) view
     let update () =
         let revision,dropped = d.LogVersion
         if last <> revision then
@@ -110,7 +118,7 @@ type DevicePage(fleet: Fleet) =
     let logViews = Collections.Generic.Dictionary<Device,LogView>()
     let list = StackPanel(Spacing=6.)
     let body = Grid(ColumnDefinitions=ColumnDefinitions("250,6,*"))
-    let split = Grid(RowDefinitions=RowDefinitions("*,6,220"))
+    let split = Grid(RowDefinitions=RowDefinitions("*,6,158"))
     let editor = ContentControl(HorizontalContentAlignment=HorizontalAlignment.Stretch)
     let mutable current: Device option = None
     let mutable updateProtocols = ignore
@@ -254,7 +262,6 @@ type DevicePage(fleet: Fleet) =
             row [TextBlock(Text="模拟协议",VerticalAlignment=VerticalAlignment.Center);picker] ]
         let state = TextBlock(VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap)
         let connections = TextBlock(TextWrapping=TextWrapping.Wrap)
-        let power = toggle d
         let copy = button "复制" (fun () -> attempt (fun () -> select (Some(fleet.Copy d))))
         let remove = button "删除" (fun () ->
             notice.Children.Clear()
@@ -279,11 +286,11 @@ type DevicePage(fleet: Fleet) =
                 connections.Text <- $"当前连接 {peers.Length}   " + (peers |> Array.map _.Address |> String.concat "   ·   ")
             if not d.Running then validate()
             fields.IsEnabled <- not d.Running
-            power.Content <- if d.Running then "关闭" else "开启"
-            power.IsEnabled <- d.State <> "关闭中"
             log.Update()
         refresh()
-        editor.Content <- ScrollViewer(Content=stack [row [power;state;copy;remove];connections;fields;protocolPanel])
+        let header = row [state;copy;remove]
+        let content = ScrollViewer(Content=stack [connections;fields;protocolPanel])
+        editor.Content <- dock header content
         details.Content <- log.Panel
 
     let create = button "新建设备" (fun () -> attempt (fun () ->
@@ -338,7 +345,7 @@ type DevicePage(fleet: Fleet) =
         body.ColumnDefinitions[0].MinWidth <- 130.
         split.RowDefinitions[2].MinHeight <- 90.
         body.SizeChanged.Add(fun e -> body.ColumnDefinitions[0].MaxWidth <- max 130. (e.NewSize.Width*0.45))
-        split.SizeChanged.Add(fun e -> split.RowDefinitions[2].MaxHeight <- max 90. (e.NewSize.Height*0.72))
+        split.SizeChanged.Add(fun e -> split.RowDefinitions[2].MaxHeight <- max 90. (e.NewSize.Height*0.5))
         Grid.SetColumn(vertical,1)
         Grid.SetColumn(split,2)
         Grid.SetRow(horizontal,1)
@@ -349,7 +356,10 @@ type DevicePage(fleet: Fleet) =
         body.Children.Add(ScrollViewer(Content=list))
         body.Children.Add vertical
         body.Children.Add split
-        root.Margin <- Thickness(12.)
+        status.IsVisible <- false
+        status.PropertyChanged.Add(fun e ->
+            if e.Property=TextBlock.TextProperty then status.IsVisible <- not (String.IsNullOrWhiteSpace status.Text))
+        root.Margin <- Thickness(8.)
         select (fleet.Devices |> Array.tryHead)
         timer.Tick.Add(fun _ -> updateRows(); refresh())
         root.AttachedToVisualTree.Add(fun _ -> timer.Start())
@@ -357,27 +367,32 @@ type DevicePage(fleet: Fleet) =
     member _.Reload() = updateProtocols()
     member _.Root = root
 
+module DeviceWorkspace =
+    let register (reg:Registration) path =
+        let registry = reg :?> IProtocolRegistry
+        let fleet = new Fleet(path,(fun () -> registry.Available("devices","protocol")),registry.Owner)
+        reg.Own fleet
+        PageDocumentation.describe reg "devices" "配置并运行模拟设备，查看通信日志"
+        let page = lazy (DevicePage(fleet))
+        let affected protocol =
+            fleet.Devices |> Array.filter (fun d ->
+                d.Running && (protocol |> Option.forall (fun id -> d.Get "Protocol"=id)))
+        registry.Publish {
+            PageId="devices";PointId="protocol";Version=1
+            Changed=fun () ->
+                if page.IsValueCreated then page.Value.Reload()
+                for device in fleet.Devices do device.RefreshProtocol()
+            Affected=fun protocol -> affected protocol |> Array.map (fun d -> d.Name+" · "+d.Summary)
+            StopDevices=fun protocol -> task {
+                for d in affected protocol do do! d.Close()
+            }
+        }
+        registry.Register Echo.definition
+        reg.Page {Id="devices";Title="模拟设备";Create=fun () -> page.Value.Root}
+        fleet
+
 type Plugin() =
     interface IDesktopPlugin with
         member _.Activate reg =
             let path = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"MyDebugTools","devices.json")
-            let registry = reg :?> IProtocolRegistry
-            let fleet = new Fleet(path,(fun () -> registry.Available("devices","protocol")),registry.Owner)
-            reg.Own fleet
-            PageDocumentation.describe reg "devices" "配置并运行模拟设备，查看通信日志"
-            let page = lazy (DevicePage(fleet))
-            let affected protocol =
-                fleet.Devices |> Array.filter (fun d ->
-                    d.Running && (protocol |> Option.forall (fun id -> d.Get "Protocol"=id)))
-            registry.Publish {
-                PageId="devices";PointId="protocol";Version=1
-                Changed=fun () ->
-                    if page.IsValueCreated then page.Value.Reload()
-                    for device in fleet.Devices do device.RefreshProtocol()
-                Affected=fun protocol -> affected protocol |> Array.map (fun d -> d.Name+" · "+d.Summary)
-                StopDevices=fun protocol -> task {
-                    for d in affected protocol do do! d.Close()
-                }
-            }
-            registry.Register Echo.definition
-            reg.Page {Id="devices";Title="模拟设备";Create=fun () -> page.Value.Root}
+            DeviceWorkspace.register reg path |> ignore

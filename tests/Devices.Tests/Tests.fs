@@ -297,7 +297,15 @@ let ``协议停止失败后可以重试，不误报已关闭`` () = task {
 [<Fact>]
 let ``混合配置导入后全部关闭，TCP 和 UDP 可同号并行`` () = task {
     use source = new Fleet(path())
-    let port = tcpPort()
+    // A free TCP port can already be taken by an unrelated UDP service.
+    let port =
+        Seq.init 32 (fun _ -> tcpPort())
+        |> Seq.find (fun n ->
+            try
+                use probe = new UdpClient(AddressFamily.InterNetwork, ExclusiveAddressUse=true)
+                probe.Client.Bind(local n)
+                true
+            with :? SocketException -> false)
     for mode in ["UDP";"TCP Server";"TCP Client";"串口"] do
         let d = source.Add mode
         d.Set("Mode",mode)
@@ -326,4 +334,122 @@ let ``混合配置导入后全部关闭，TCP 和 UDP 可同号并行`` () = tas
     use again = new Fleet(file)
     Assert.All(again.Devices,fun d -> Assert.False d.Running)
     Assert.Equal("COM1",again.Devices[3].Get "Port")
+}
+
+open MyDebugTools.Host
+
+[<Fact>]
+let ``三台同协议设备独立上报，切换协议插件只关闭受影响的设备`` () = task {
+    use host = new Host()
+    let mutable workspace = None
+    host.Add { Id="devices"; Title="模拟设备"; Core=false; Create=fun () -> Plugin() }
+    host.Enable("devices",fun reg -> workspace <- Some(DeviceWorkspace.register reg (path())))
+    let page = workspace.Value
+    host.Add {Id="temperature"; Title="温度"; Core=false; Create=fun () -> Temperature.Plugin()}
+    host.Enable "temperature"
+    use sink = new UdpClient(local 0)
+    let meters = [|
+        for n in [20;30;40] do
+            let d = page.Add $"温度计 {n}"
+            d.Set("UdpPort",string(freePort()))
+            d.Set("Target","127.0.0.1")
+            d.Set("TargetPort",string(portOf sink))
+            d.Set("Protocol","example.temperature.celsius")
+            d.Set("Settings:example.temperature.celsius",$"1:{n}")
+            d.Open()
+            yield d |]
+    let other = page.Add "无关"
+    other.Set("UdpPort",string(freePort()))
+    other.Open()
+    Assert.Equal(3,(host.AffectedDevices "temperature").Length)
+    let values = ResizeArray<string>()
+    for _ in 1..3 do
+        let! packet = receive sink
+        values.Add(Text.Encoding.ASCII.GetString packet.Buffer)
+    Assert.Equal<string>([|"20";"30";"40"|],values |> Seq.sort)
+    do! host.StopDevices "temperature"
+    host.Disable "temperature"
+    Assert.All(meters,fun d -> Assert.False d.Running)
+    Assert.True other.Running
+    Assert.Throws<InvalidOperationException>(fun () -> meters[0].Open()) |> ignore
+    host.Enable "temperature"
+    Assert.False meters[0].Running
+    meters[0].Open()
+    let! p = receive sink
+    Assert.Equal("20",Text.Encoding.ASCII.GetString p.Buffer)
+    do! host.StopDevices "devices"
+}
+
+[<Fact>]
+let ``TCP 测试协议按连接解析换行消息，未完成数据不进入下一条连接`` () = task {
+    let create _ =
+        let lines = Collections.Concurrent.ConcurrentDictionary<string,ResizeArray<byte>>()
+        let mutable channel:DeviceChannel option = None
+        let read (input:DeviceInput) : Task = task {
+            let buffer = lines.GetOrAdd(input.Source.Key, fun _ -> ResizeArray())
+            for b in input.Bytes do
+                if b=10uy then
+                    do! input.Reply(buffer.ToArray())
+                    buffer.Clear()
+                else buffer.Add b
+        }
+        { ProtocolInstance.create read with
+            Start=fun c -> channel <- Some c
+            ConnectionsChanged=fun () ->
+                let connected = channel.Value.Peers()
+                for k in lines.Keys do
+                    if connected |> Array.forall (fun p -> p.Key<>k) then lines.TryRemove k |> ignore }
+    let protocol = { Echo.definition with Create=create }
+    use page = new Fleet(path(),fun () -> [|protocol|])
+    let d = page.Add "TCP"
+    let port = tcpPort()
+    d.Set("Mode","TCP Server")
+    d.Set("ListenPort",string port)
+    d.Set("Protocol",protocol.Id)
+    d.Open()
+    use a = new TcpClient()
+    do! a.ConnectAsync(IPAddress.Loopback,port)
+    let stream = a.GetStream()
+    do! stream.WriteAsync([|65uy|])
+    wait (fun () -> d.Received>0L)
+    do! stream.WriteAsync([|10uy;66uy;10uy;67uy|])
+    let answer = Array.zeroCreate<byte> 2
+    do! stream.ReadExactlyAsync(answer.AsMemory()).AsTask().WaitAsync(TimeSpan.FromSeconds 3.)
+    Assert.Equal<byte>([|65uy;66uy|],answer)
+    a.Close()
+    wait (fun () -> d.Peers.Length=0)
+    use b = new TcpClient()
+    do! b.ConnectAsync(IPAddress.Loopback,port)
+    do! b.GetStream().WriteAsync([|68uy;10uy|])
+    b.ReceiveTimeout <- 3000
+    Assert.Equal(68,b.GetStream().ReadByte())
+    do! d.Close()
+}
+
+[<Fact>]
+let ``无默认目标拒绝主动发送，单台日志满后滚动淘汰`` () = task {
+    let ready = TaskCompletionSource<DeviceChannel>()
+    let create _ =
+        { ProtocolInstance.create (fun input -> input.Reply input.Bytes) with
+            Start=fun channel -> ready.SetResult channel }
+    let p = { Echo.definition with Create=create }
+    use page = new Fleet(path(),fun () -> [|p|])
+    let d = page.Add "数据源"
+    let port = freePort()
+    d.Set("UdpPort",string port)
+    d.Set("Protocol",p.Id)
+    d.Open()
+    let! channel = ready.Task.WaitAsync(TimeSpan.FromSeconds 2.)
+    Assert.Empty(channel.Peers())
+    let! _ = Assert.ThrowsAsync<InvalidOperationException>(fun () -> channel.Send "other" [|0uy|])
+    use peer = new UdpClient(local 0)
+    for n in 1..1001 do
+        let data = BitConverter.GetBytes(n)
+        peer.Send(data,local port) |> ignore
+        let! echoed = receive peer
+        Assert.Equal<byte>(data,echoed.Buffer)
+    do! d.Close()
+    Assert.Equal(2000,d.Logs.Length)
+    Assert.Equal(3,snd d.LogVersion)
+    Assert.Equal<byte>(BitConverter.GetBytes(2),d.Logs[0].Bytes)
 }
