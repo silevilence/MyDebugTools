@@ -85,3 +85,71 @@ module PageDocumentation =
 
 type IDesktopPlugin =
     abstract Activate: Registration -> unit
+
+type DevicePeer = { Key: string; Address: string }
+
+type DeviceChannel = {
+    DeviceId: string
+    Mode: string
+    Cancellation: Threading.CancellationToken
+    Peers: unit -> DevicePeer array
+    Send: string -> byte[] -> Threading.Tasks.Task
+}
+
+type DeviceInput = {
+    Channel: DeviceChannel
+    Time: DateTimeOffset
+    Source: DevicePeer
+    Bytes: byte[]
+    Reply: byte[] -> Threading.Tasks.Task
+}
+
+type ProtocolSettings = {
+    Read: unit -> string
+    Save: string -> unit
+    Running: unit -> bool
+}
+
+type ProtocolInstance = {
+    Panel: unit -> Control option
+    Start: DeviceChannel -> unit
+    ConnectionsChanged: unit -> unit
+    Receive: DeviceInput -> Threading.Tasks.Task
+    Stop: unit -> Threading.Tasks.Task
+    Dispose: unit -> unit
+}
+
+module ProtocolInstance =
+    let create receive = {
+        Panel = fun () -> None
+        Start = ignore
+        ConnectionsChanged = ignore
+        Receive = receive
+        Stop = fun () -> Threading.Tasks.Task.CompletedTask
+        Dispose = ignore
+    }
+
+type SimulationProtocol = {
+    Id: string
+    Title: string
+    PageId: string
+    PointId: string
+    MinVersion: int
+    MaxVersion: int
+    Create: ProtocolSettings -> ProtocolInstance
+}
+
+type ProtocolPoint = {
+    PageId: string
+    PointId: string
+    Version: int
+    Changed: unit -> unit
+    Affected: string option -> string array
+    StopDevices: string option -> Threading.Tasks.Task
+}
+
+/// Optional registration capability. Existing desktop plugins remain binary compatible.
+type IProtocolRegistry =
+    abstract Publish: ProtocolPoint -> unit
+    abstract Register: SimulationProtocol -> unit
+    abstract Available: string * string -> SimulationProtocol array

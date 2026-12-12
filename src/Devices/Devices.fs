@@ -8,6 +8,7 @@ open System.Net.Sockets
 open System.Text.Json
 open System.Threading
 open System.Threading.Tasks
+open MyDebugTools.Contracts
 
 type Settings = Dictionary<string,string>
 type Entry = { Time: DateTimeOffset; Kind: string; Peer: string; Bytes: byte[] }
@@ -47,21 +48,23 @@ type Binding =
             p=q && a.Port=b.Port && a.AddressFamily=b.AddressFamily &&
                 (a.Address=b.Address || any a.Address || any b.Address)
 
-type Device(data: Settings, save: unit -> unit, check: Binding -> unit) =
+type Device(data: Settings, save: unit -> unit, check: Binding -> unit, available: unit -> SimulationProtocol array) =
     let mutable binding = None
     let get = Config.get data
     let logs = Queue<Entry>()
+    let mutable sent = 0L
     let mutable received = 0L
     let mutable state = "已关闭"
     let mutable active: CancellationTokenSource option = None
     let mutable worker = Task.CompletedTask
     let log kind peer bytes =
         lock logs (fun () ->
+            if kind = "发送" then sent <- sent + 1L
             if kind = "接收" then received <- received + 1L
             logs.Enqueue {Time=DateTimeOffset.Now;Kind=kind;Peer=peer;Bytes=bytes}
             if logs.Count > 2000 then logs.Dequeue() |> ignore)
     let udp () =
-        Config.udpTarget get |> ignore
+        let target = Config.udpTarget get
         let ep = Config.endpoint "本地" (get "UdpAddress") (get "UdpPort")
         check (Network("UDP",ep))
         binding <- Some(Network("UDP",ep))
@@ -71,11 +74,20 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit) =
             socket.Dispose()
             reraise()
         state <- "接收中"
-        fun (token: CancellationToken) -> task {
+        fun (session:Session) -> task {
             use client = socket
+            let token = session.Channel.Cancellation
+            let route (address:IPEndPoint) = {
+                Peer={Key=string address;Address=string address}
+                Write=fun bytes -> task {
+                    let! _ = client.SendAsync(ReadOnlyMemory bytes,address,token)
+                    return ()
+                }
+            }
+            target |> Option.iter (route >> session.Add)
             while not token.IsCancellationRequested do
                 let! packet = client.ReceiveAsync token
-                log "接收" (string packet.RemoteEndPoint) packet.Buffer
+                do! session.Receive(route packet.RemoteEndPoint,packet.Buffer)
         }
 
     member internal _.Data = data
@@ -88,6 +100,7 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit) =
         save()
     member _.Name = get "Name"
     member _.Id = get "Id"
+    member _.Sent = lock logs (fun () -> sent)
     member _.Received = lock logs (fun () -> received)
     member _.Logs = lock logs logs.ToArray
     member _.Running = active.IsSome
@@ -96,17 +109,34 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit) =
         if active.IsSome then invalidOp "设备已开启"
         try
             if String.IsNullOrWhiteSpace(get "Name") then invalidOp "请填写设备名称"
+            let protocol = get "Protocol"
+            let instance =
+                if protocol = "" then ProtocolInstance.create (fun _ -> Task.CompletedTask)
+                else
+                    match available() |> Array.tryFind (fun p -> p.Id=protocol) with
+                    | None -> invalidOp "协议不可用，请检查插件或改选仅接收"
+                    | Some p -> p.Create {Read=fun () -> get ("Settings:"+protocol)
+                                          Save=fun value -> data["Settings:"+protocol] <- value; save()
+                                          Running=fun () -> active.IsSome}
             let run = udp()
             let stop = new CancellationTokenSource()
             active <- Some stop
             worker <- Task.Run(Func<Task>(fun () -> task {
-                try do! run stop.Token
+                let session = Session(get "Id",get "Mode",instance,stop.Token,log)
+                try
+                    instance.Start session.Channel
+                    do! run session
                 with e ->
                     if not stop.IsCancellationRequested then
                         state <- "通信失败 · " + e.Message
                         log "错误" state [||]
-                        active <- None
-                        stop.Dispose()
+                let failed = not stop.IsCancellationRequested
+                stop.Cancel()
+                do! instance.Stop()
+                instance.Dispose()
+                if failed then
+                    active <- None
+                    stop.Dispose()
             }))
         with e ->
             state <- "开启失败 · " + e.Message
@@ -125,7 +155,8 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit) =
             state <- "已关闭"
     }
 
-type Fleet(path: string) =
+type Fleet(path: string, ?protocols:unit -> SimulationProtocol array) =
+    let available = defaultArg protocols (fun () -> [|Echo.definition|])
     let items =
         if File.Exists path then JsonSerializer.Deserialize<ResizeArray<Settings>>(File.ReadAllText path)
         else ResizeArray()
@@ -139,8 +170,9 @@ type Fleet(path: string) =
         for d in devices do
             if d.Binding |> Option.exists resource.Overlaps then
                 invalidOp $"{d.Summary} 正由 {d.Name} 使用，请先关闭或更换配置"
-    let make data = Device(data,save,check)
+    let make data = Device(data,save,check,available)
     do for item in items do devices.Add(make item)
+    member _.Protocols = available()
     member _.LayoutFile = path + ".layout"
     member _.Devices = devices.ToArray()
     member private _.Insert(name,data:Settings) =

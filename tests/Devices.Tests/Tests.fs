@@ -57,3 +57,54 @@ let ``副本独立，资源冲突仅在开启时拦截`` () = task {
     b.Open()
     Assert.True b.Running
 }
+
+let receive (udp:UdpClient) = udp.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds 3.)
+
+[<Fact>]
+let ``回显保持每次数据报来源`` () = task {
+    use page = new Fleet(path())
+    let d = page.Add "回显"
+    let port = freePort()
+    d.Set("UdpPort",string port)
+    d.Set("Protocol",Echo.definition.Id)
+    d.Open()
+    use a = new UdpClient(local 0)
+    use b = new UdpClient(local 0)
+    a.Send([|0uy;255uy|],local port) |> ignore
+    b.Send([|2uy|],local port) |> ignore
+    let! x = receive a
+    let! y = receive b
+    Assert.Equal<byte>([|0uy;255uy|],x.Buffer)
+    Assert.Equal<byte>([|2uy|],y.Buffer)
+    Assert.Equal(port,x.RemoteEndPoint.Port)
+    do! d.Close()
+    Assert.Equal(2L,d.Sent)
+}
+
+open MyDebugTools.Contracts
+
+[<Fact>]
+let ``主动发送仅限默认目标，过期的回复失效`` () = task {
+    let first = TaskCompletionSource<DeviceInput>()
+    let test = { Echo.definition with Create=fun _ -> ProtocolInstance.create (fun input -> first.TrySetResult input |> ignore; Task.CompletedTask) }
+    use page = new Fleet(path(),fun () -> [|test|])
+    let d = page.Add "温度"
+    let port = freePort()
+    use a = new UdpClient(local 0)
+    use b = new UdpClient(local 0)
+    d.Set("Protocol",test.Id)
+    d.Set("UdpPort",string port)
+    d.Set("Target","127.0.0.1")
+    d.Set("TargetPort",string(portOf b))
+    d.Open()
+    a.Send([|4uy|],local port) |> ignore
+    let! input = first.Task.WaitAsync(TimeSpan.FromSeconds 3.)
+    let peer = Assert.Single(input.Channel.Peers())
+    do! input.Channel.Send peer.Key [|5uy|]
+    let! got = receive b
+    Assert.Equal<byte>([|5uy|],got.Buffer)
+    do! d.Close()
+    d.Open()
+    let! _ = Assert.ThrowsAnyAsync<OperationCanceledException>(fun () -> input.Reply [|1uy|])
+    Assert.False(a.Client.Poll(50000,SelectMode.SelectRead))
+}

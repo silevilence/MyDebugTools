@@ -94,7 +94,7 @@ type DevicePage(fleet: Fleet) =
                 list.Children.Add line
                 let marker = if current = Some d then "▸ " else ""
                 yield fun () ->
-                    summary.Text <- $"{marker}{d.Name}\n{d.Summary}\n{d.State} · 收 {d.Received} 包"
+                    summary.Text <- $"{marker}{d.Name}\n{d.Summary}\n{d.State} · 收 {d.Received} · 发 {d.Sent} 次"
                     power.Content <- if d.Running then "关闭" else "开启"
                     power.IsEnabled <- d.State <> "关闭中" ]
         updateRows <- fun () -> for update in updates do update()
@@ -102,10 +102,17 @@ type DevicePage(fleet: Fleet) =
     and show (d:Device) =
         let input key label = field label (d.Get key) (fun v ->
             if v <> d.Get key then attempt (fun () -> d.Set(key,v)))
+        let protocols = Array.append [|"","仅接收"|] (fleet.Protocols |> Array.map (fun p -> p.Id,p.Title))
+        let picker = ComboBox(ItemsSource=Array.map snd protocols, MinWidth=160.)
+        AutomationProperties.SetName(picker,"模拟协议")
+        picker.SelectedIndex <- protocols |> Array.tryFindIndex (fun (id,_) -> id=d.Get "Protocol") |> Option.defaultValue -1
+        picker.PlaceholderText <- "协议不可用"
+        picker.SelectionChanged.Add(fun _ ->
+            if picker.SelectedIndex>=0 then attempt (fun () -> d.Set("Protocol",fst protocols[picker.SelectedIndex])))
         let fields = stack [
             row [input "Name" "设备名称"; input "UdpAddress" "UDP 本地地址"; input "UdpPort" "本地端口"]
             row [input "Target" "默认目标 IP（可选）"; input "TargetPort" "目标端口（可选）"]
-            TextBlock(Text="模拟协议   ·   仅接收") ]
+            row [TextBlock(Text="模拟协议",VerticalAlignment=VerticalAlignment.Center);picker] ]
         let state = TextBlock(VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap)
         let power = toggle d
         let copy = button "复制" (fun () -> attempt (fun () -> select (Some(fleet.Copy d))))
@@ -125,7 +132,7 @@ type DevicePage(fleet: Fleet) =
         AutomationProperties.SetName(log,"设备日志")
         let mutable last = -1L
         refresh <- fun () ->
-            state.Text <- $"{d.Name}   ·   {d.State}   ·   收 {d.Received} 包"
+            state.Text <- $"{d.Name}   ·   {d.State}   ·   收 {d.Received} · 发 {d.Sent} 次"
             fields.IsEnabled <- not d.Running
             power.Content <- if d.Running then "关闭" else "开启"
             power.IsEnabled <- d.State <> "关闭中"
@@ -170,14 +177,23 @@ type DevicePage(fleet: Fleet) =
         timer.Tick.Add(fun _ -> updateRows(); refresh())
         root.AttachedToVisualTree.Add(fun _ -> timer.Start())
         root.DetachedFromVisualTree.Add(fun _ -> timer.Stop())
+    member _.Reload() = select current
     member _.Root = root
 
 type Plugin() =
     interface IDesktopPlugin with
         member _.Activate reg =
             let path = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"MyDebugTools","devices.json")
-            let fleet = new Fleet(path)
+            let registry = reg :?> IProtocolRegistry
+            let fleet = new Fleet(path,fun () -> registry.Available("devices","protocol"))
             reg.Own fleet
             PageDocumentation.describe reg "devices" "配置并运行模拟设备，查看通信日志"
-            let page = lazy (DevicePage(fleet).Root)
-            reg.Page {Id="devices";Title="模拟设备";Create=fun () -> page.Value}
+            let page = lazy (DevicePage(fleet))
+            registry.Publish {
+                PageId="devices";PointId="protocol";Version=1
+                Changed=fun () -> if page.IsValueCreated then page.Value.Reload()
+                Affected=fun _ -> [||]
+                StopDevices=fun _ -> Threading.Tasks.Task.CompletedTask
+            }
+            registry.Register Echo.definition
+            reg.Page {Id="devices";Title="模拟设备";Create=fun () -> page.Value.Root}

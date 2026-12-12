@@ -30,6 +30,8 @@ type Host() =
     let tabPoints = Dictionary<string * string, DllTabPoint>()
     let tabsChanged = Event<unit>()
 
+    let protocols = ResizeArray<string * SimulationProtocol>()
+    let protocolPoints = Dictionary<string * string,string * ProtocolPoint>()
     let monitors = Dictionary<string, MonitorSession>()
     let points = Dictionary<string * string, MenuPoint>()
     let extensions = ResizeArray<string * MenuExtension>()
@@ -60,6 +62,11 @@ type Host() =
     ]
 
     member _.Mismatches owner = [
+        for id, p in protocols do
+            match protocolPoints.TryGetValue((p.PageId,p.PointId)) with
+            | true, (_,point) when id=owner && not (compatible point.Version p.MinVersion p.MaxVersion) ->
+                yield mismatch p.Title p.PageId p.PointId p.MinVersion p.MaxVersion point.Version
+            | _ -> ()
         for id, extension in extensions do
             if id = owner then
                 match points.TryGetValue((extension.PageId, extension.PointId)) with
@@ -82,6 +89,9 @@ type Host() =
                 for p in points.Values do
                     if p.PageId = page.Id then
                         yield { Id = p.PointId; Kind = "menu"; Version = p.Version; Content = "MenuExtension"; Context = "Selection() 返回当前选中项字符串" }
+                for _,p in protocolPoints.Values do
+                    if p.PageId = page.Id then
+                        yield { Id=p.PointId; Kind="simulationProtocol"; Version=p.Version; Content="SimulationProtocol"; Context="ProtocolSettings · DeviceChannel · DeviceInput · ProtocolInstance" }
                 for p in tabPoints.Values do
                     if p.PageId = page.Id then
                         yield { Id = p.PointId; Kind = "dllTab"; Version = p.Version; Content = "DllTab"; Context = "OpenFile(path) 接收 DLL 路径，Close() 结束文件会话" }
@@ -108,6 +118,8 @@ type Host() =
             let actions = ResizeArray<MenuExtension>()
             let tabs = ResizeArray<DllTab>()
             let tabDeclarations = Dictionary<string * string, DllTabPoint>()
+            let offered = ResizeArray<SimulationProtocol>()
+            let providers = ResizeArray<ProtocolPoint>()
             let mutable monitor = None
             let resources = Stack<IDisposable>()
             let release () =
@@ -138,11 +150,26 @@ type Host() =
                         member _.MenuAction action = actions.Add action
                         member _.Monitor session = monitor <- Some session
                         member _.Own resource = resources.Push resource
+                    interface IProtocolRegistry with
+                        member _.Publish point =
+                            if protocolPoints.ContainsKey((point.PageId,point.PointId)) || providers.Exists(fun p -> p.PageId=point.PageId && p.PointId=point.PointId) then
+                                invalidOp $"模拟协议扩展点重复：{point.PointId}"
+                            providers.Add point
+                        member _.Register p =
+                            if String.IsNullOrWhiteSpace p.Id || protocols.Exists(fun (_,other) -> other.Id=p.Id) || offered.Exists(fun other -> other.Id=p.Id) then
+                                invalidOp $"模拟协议标识无效或重复：{p.Id}"
+                            offered.Add p
+                        member _.Available(page,point) =
+                            match protocolPoints.TryGetValue((page,point)) with
+                            | false,_ -> [||]
+                            | true,(_,target) ->
+                                [| for _,p in protocols do
+                                       if p.PageId=page && p.PointId=point && compatible target.Version p.MinVersion p.MaxVersion then yield p |]
                     interface IPageDocumentation with
                         member _.Describe(pageId, description) = documentation[pageId] <- description
                 }
                 let owners = Seq.append (declared |> Seq.map _.PageId) (tabDeclarations.Values |> Seq.map _.PageId)
-                for pageId in owners do
+                for pageId in Seq.append owners (providers |> Seq.map _.PageId) do
                     if additions |> Seq.exists (fun page -> page.Id = pageId) |> not then
                         invalidOp $"扩展点缺少所属页面：{pageId}"
                 let starting = Task.Run(fun () ->
@@ -160,9 +187,13 @@ type Host() =
                 for action in actions do extensions.Add(id, action)
                 for tab in tabs do dllTabs.Add(id, tab)
                 for KeyValue(key, point) in tabDeclarations do tabPoints.Add(key, point)
+                for p in providers do protocolPoints.Add((p.PageId,p.PointId),(id,p))
+                for p in offered do protocols.Add(id,p)
                 monitor |> Option.iter (fun session -> monitors.Add(id, session))
                 resources.Push { new IDisposable with
                                     member _.Dispose() =
+                                        protocols.RemoveAll(fun (owner,_) -> owner=id) |> ignore
+                                        for p in providers do protocolPoints.Remove((p.PageId,p.PointId)) |> ignore
                                         monitors.Remove id |> ignore
                                         dllTabs.RemoveAll(fun (owner, _) -> owner = id) |> ignore
                                         for key in tabDeclarations.Keys do tabPoints.Remove key |> ignore
@@ -174,13 +205,16 @@ type Host() =
                 active.Add(id, handle)
                 relations[id] <-
                     [for page in additions -> page.Id],
-                    [for tab in tabs -> tab.PageId, tab.Title + "（页签）"
+                    [for p in offered -> p.PageId,p.Title + "（模拟协议）"
+                     for tab in tabs -> tab.PageId, tab.Title + "（页签）"
                      for action in actions -> action.PageId, action.Title + "（菜单）"]
                 failures.Remove id |> ignore
             with e ->
                 failures[id] <- e.GetBaseException().Message
                 release()
                 reraise()
+            if offered.Count > 0 then
+                for _,point in protocolPoints.Values do point.Changed()
             if tabs.Count > 0 then tabsChanged.Trigger()
 
     member this.Add(plugin: Plugin) =
@@ -194,9 +228,12 @@ type Host() =
         if plugins |> Seq.exists (fun p -> p.Id = id && p.Core) then invalidOp "核心插件必须保持启用"
         match active.TryGetValue id with
         | true, handle ->
+            let hadProtocols = protocols.Exists(fun (owner,_) -> owner=id)
             let hadTabs = dllTabs.Exists(fun (owner, _) -> owner = id)
             Task.Run(fun () -> handle.DisposeAsync().AsTask()).GetAwaiter().GetResult()
             active.Remove id |> ignore
+            if hadProtocols then
+                for _,point in protocolPoints.Values do point.Changed()
             if hadTabs then tabsChanged.Trigger()
         | _ -> ()
 

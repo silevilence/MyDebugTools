@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="../Contracts/Contracts.fsproj" />
+    <Compile Include="Session.fs" />
     <Compile Include="Devices.fs" />
     <Compile Include="Page.fs" />
   </ItemGroup>
