@@ -21,7 +21,7 @@ module private View =
         control.Click.Add(fun _ -> handler())
         control
 
-    let create (lifetime: Threading.CancellationToken) (target: unit -> DebugTarget option) () =
+    let create (lifetime: Threading.CancellationToken) () =
         let layout = DockPanel()
         let query = input "搜索 SDK 函数"
         let dll = input "监控 DLL 路径"
@@ -187,14 +187,18 @@ module private View =
         let pid = input "目标进程 ID"
         let mode = ComboBox(ItemsSource = [|"启动程序"; "附加进程"|], SelectedIndex = 0)
         AutomationProperties.SetName(mode, "监控目标模式")
-        let mutable previousTarget = None
-        layout.AttachedToVisualTree.Add(fun _ ->
-            let currentTarget = target()
-            if currentTarget <> previousTarget then
-                previousTarget <- currentTarget
-                match currentTarget |> Option.map _.Source with
-                | Some (ProcessId id) -> timeline.SelectedIndex <- 0; mode.SelectedIndex <- 1; pid.Text <- string id
-                | _ -> ())
+        let processInfo = TextBlock(TextWrapping = TextWrapping.Wrap)
+        let describeProcess () =
+            match Int32.TryParse pid.Text with
+            | true, id when id > 0 ->
+                try
+                    use proc = Diagnostics.Process.GetProcessById id
+                    let arch = Targets.forProcess id
+                    $"{proc.ProcessName} · PID {id} · 目标 {arch} · 宿主 {Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}"
+                with
+                | :? ArgumentException | :? InvalidOperationException -> "进程已退出或不存在，请检查进程 ID。"
+                | e -> e.Message
+            | _ -> "请输入大于 0 的进程 ID。"
         let attach = button "附加并监控" (fun () -> track "附加采集" ("PID " + string pid.Text) (fun () ->
             let id =
                 match Int32.TryParse pid.Text with
@@ -208,13 +212,14 @@ module private View =
         let prepare () =
             let launching = mode.SelectedIndex = 0
             for c in [exe :> Control; args; start] do c.IsVisible <- launching
-            for c in [pid :> Control; attach] do c.IsVisible <- not launching
+            for c in [pid :> Control; processInfo; attach] do c.IsVisible <- not launching
             start.IsEnabled <- selected.Count > 0 && not (String.IsNullOrWhiteSpace exe.Text)
             attach.IsEnabled <- selected.Count > 0 && not (String.IsNullOrWhiteSpace pid.Text)
             stop.IsEnabled <- match selectedSession() with Some s -> not s.Completion.IsCompleted | _ -> false
         mode.SelectionChanged.Add(fun _ -> prepare())
         exe.TextChanged.Add(fun _ -> prepare())
-        pid.TextChanged.Add(fun _ -> prepare())
+        pid.TextChanged.Add(fun _ -> processInfo.Text <- describeProcess(); prepare())
+        processInfo.Text <- describeProcess()
         selectionChanged.Publish.Add(fun () -> prepare())
         prepare()
         updateHistory()
@@ -229,7 +234,7 @@ module private View =
         section "查找函数" [WorkspaceUi.commandLine sourceName sdk; WorkspaceUi.commandLine dll load;
                           WorkspaceUi.commandLine query clear; results; details; add]
         section "监控清单" [WorkspaceUi.commandLine count remove; chosen]
-        section "选择目标" [mode; exe; args; start; pid; attach; message; diagnosis.Control]
+        section "选择目标" [mode; exe; args; start; pid; processInfo; attach; message; diagnosis.Control]
         let recording = DockPanel()
         let top = StackPanel(Spacing = 4.)
         top.Children.Add(WorkspaceUi.commandLine history stop)
@@ -270,4 +275,4 @@ type Plugin() =
                           Stop = stop }
             reg.Own { new IDisposable with member _.Dispose() = stop().GetAwaiter().GetResult() }
             PageDocumentation.describe reg "api.monitor" "准备采集并查看已记录的调用"
-            reg.Page { Id = "api.monitor"; Title = "API 监控"; Create = View.create lifetime.Token reg.CurrentTarget }
+            reg.Page { Id = "api.monitor"; Title = "API 监控"; Create = View.create lifetime.Token }

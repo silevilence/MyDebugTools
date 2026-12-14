@@ -85,3 +85,9 @@ module Library =
             | Some el -> el.ReplaceWith(encode saved)
             | None -> document.Add(encode saved))
         saved
+
+    let delete dir id =
+        update (file dir) "library" (fun document ->
+            children "definition" document
+            |> Seq.tryFind (fun el -> get "id" el = id)
+            |> Option.iter (fun el -> el.Remove()))

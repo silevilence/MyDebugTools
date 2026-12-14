@@ -135,11 +135,11 @@ function Check-Action($name, $expected) {
     [void](Wait-Element $expected $label)
 }
 
-function Open-Targets {
+function Open-DllFromHome {
     Invoke-Control '首页' $menuItem
-    $toggle = (Wait-Element '选择 DLL 或进程' $button).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-    if ($toggle.Current.ToggleState -eq 'Off') { $toggle.Toggle() }
-    [void](Wait-Element '进程 ID' $edit)
+    if (Find-Element '选择 DLL 或进程' $button) { throw 'Unexpected home target selector' }
+    if (Find-Element '打开导出' $button) { Invoke-Control '打开导出' } else { Invoke-Control '启用并打开导出' }
+    [void](Wait-Element 'DLL 文件路径' $edit)
 }
 
 function Open-Manager {
@@ -192,9 +192,7 @@ function Complete-NativeFileDialog($outputFile, [switch]$Cancel) {
 }
 
 function Check-DllWorkbench {
-    Open-Manager
-    Invoke-Control '启用 DLL 工作台'
-    Invoke-Control 'DLL 工作台' $menuItem
+    Open-DllFromHome
     $target = Join-Path $work.FullName 'fixture.dll'
     $values = '{"a":5,"b":7}'
     foreach ($arch in 'x86', 'x64') {
@@ -204,6 +202,9 @@ function Check-DllWorkbench {
         }
         (Wait-Element 'DLL 文件路径' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($target)
         Invoke-Control '打开 DLL'
+        [void](Wait-Element '函数入口' $edit)
+        $texts = $window.FindAll(4, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }
+        if (!($texts -like "$target · 目标 $arch · 宿主 X64 · *")) { throw "Missing $arch architecture feedback" }
         (Wait-Element '函数入口' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('add')
         Invoke-Control '准备函数调用'
         if ($arch -eq 'x64') {
@@ -405,14 +406,12 @@ try {
     Invoke-Control '检查卸载'
     [void](Wait-Element '已回收 2 个旧版本。仍待回收：无' $label)
     'PASS version mismatch, compatible action, restoration and unload diagnostics'
-    Open-Targets
-    (Wait-Element '进程 ID' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue([string]$appProcess.Id)
-    Invoke-Control '选择目标进程'
-    [void](Wait-Element "当前目标 · MyDebugTools · PID $($appProcess.Id) · 目标 X64 · 宿主 X64" $label)
-    'PASS x64 process routing'
+    Open-DllFromHome
+    'PASS home opens the DLL workbench directly'
     Check-DllDependencies
 }
 catch {
+    if ($appProcess -and $appProcess.HasExited) { Write-Output $appProcess.StandardError.ReadToEnd() }
     Write-Output "$($_.Exception.Message)`n$($_.ScriptStackTrace)"
     throw
 }

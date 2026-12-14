@@ -23,8 +23,9 @@ type BodyEditor(events: Events) =
         raw.SetLanguage(lang)
         format.IsVisible <- (lang = ".json")
         diagnostic.Text <- ""
-    let fields = stack [ TextBlock(Text = "内容类型"); media; TextBlock(Text = "原文（正文参数使用 {参数名}）")
-                         raw; format; diagnostic; report.Control ]
+    let fields = stack [
+        row [TextBlock(Text = "内容类型", VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center); media; format]
+        raw; diagnostic; report.Control ]
     let path = field "二进制文件路径"
     let binary = WorkspaceUi.commandLine path (browseFile events path)
     let editFields = Event<unit>()
@@ -39,17 +40,23 @@ type BodyEditor(events: Events) =
             if kind.SelectedIndex = 2 then "在「参数」中添加字段，位置选「正文」。"
             else "在「参数」中添加字段，文本的位置选「正文」，上传文件的位置选「文件」。"
     do
+        media.Width <- 190.
+        ToolTip.SetTip(raw, "使用 {参数名} 引用正文参数")
         media.Text <- "text/plain"
         refresh()
         syntax()
         events.Watch(media.TextChanged.Subscribe(fun _ -> syntax()))
         events.Watch(kind.SelectionChanged.Subscribe(fun _ -> refresh()))
     member _.EditFields = editFields.Publish
-    member _.Content = stack [ WorkspaceUi.section "正文类型"; kind; fields; instructions; edit; binary ]
+    member _.Content =
+        let label = TextBlock(Text = "正文类型", VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center)
+        stack [row [label; kind; edit]; fields; instructions; binary]
     member _.Read() =
         { Kind = string kind.SelectedItem; MediaType = value media
           Text = match kind.SelectedIndex with 1 -> raw.Text | 4 -> value path | _ -> "" }
     member _.Load(body: Body) =
+        diagnostic.Text <- ""
+        report.Clear()
         kind.SelectedItem <- body.Kind
         media.Text <- body.MediaType
         raw.Text <- if body.Kind = "原始文本" then body.Text else ""

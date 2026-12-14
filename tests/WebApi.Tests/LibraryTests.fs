@@ -32,3 +32,13 @@ let ``only explicit saves change the definition and defaults``() =
             Assert.Equal("1003", (reopened()).Parameters[0].DefaultValue)
         finally dir.Delete(true)
     })
+
+[<Fact>]
+let ``deleting by id preserves another definition with the same title``() =
+    let dir = Directory.CreateTempSubdirectory()
+    try
+        let save folder = Library.save dir.FullName { Library.blank with Folder = folder; Title = "查询" }
+        let first, second = save "订单", save "商品"
+        Library.delete dir.FullName first.Id
+        Assert.Equal<Definition>(second, Assert.Single(Library.list dir.FullName))
+    finally dir.Delete(true)

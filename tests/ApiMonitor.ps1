@@ -43,9 +43,7 @@ function Monitor-Tab($title) {
 }
 
 function Check-ApiMonitor {
-    Open-Manager
-    Invoke-Control '启用 API 监控'
-    Invoke-Control 'API 监控' $menuItem
+    Invoke-Control '启用并打开监控'
     foreach ($arch in 'x86','x64') {
         Monitor-Tab '准备监控'
         $dir = (Resolve-Path (Join-Path $DllFixtures $arch)).Path
@@ -88,7 +86,10 @@ function Check-ApiMonitor {
         $mode.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         (Wait-Element '附加进程' ([Windows.Automation.ControlType]::ListItem)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         $mode.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+        Set-MonitorText '目标进程 ID' 'abc'
+        [void](Wait-Element '请输入大于 0 的进程 ID。' $label)
         Set-MonitorText '目标进程 ID' ([string]$target.Id)
+        [void](Wait-Element "interactive · PID $($target.Id) · 目标 X64 · 宿主 X64" $label)
         Invoke-Control '附加并监控'
         [void](Wait-CaptureText 'capture-status' "PID $($target.Id).*采集中")
         Call-Add 2

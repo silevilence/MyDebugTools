@@ -25,24 +25,21 @@ function Check-ToolReports {
     Open-Manager
     Add-Directory (Join-Path $work.FullName 'MY-PRIVATE-FOLDER/absent')
     Report '插件管理' '关联开发目录' 'plugin.json'
-    Open-Targets
-    Fill '目标 DLL 路径' (Join-Path $work.FullName 'MY-PRIVATE-FOLDER/absent.dll')
-    Invoke-Control '选择目标 DLL'
-    Report '调试目标' '选择文件' 'absent.dll'
-    Fill '进程 ID' '2147483647'
-    Invoke-Control '选择目标进程'
-    Report '调试目标' '选择进程' '2147483647'
+    Open-DllFromHome
+    Fill 'DLL 文件路径' (Join-Path $work.FullName 'MY-PRIVATE-FOLDER/absent.dll')
+    Invoke-Control '打开 DLL'
+    Report 'DLL 工作台' '打开 DLL' 'absent.dll'
     if ($env:USERNAME -eq 'WDAGUtilityAccount') {
         $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry32)
         $key = $registry.CreateSubKey('SOFTWARE\dotnet\Setup\InstalledVersions\x86')
         $previous = $key.GetValue('InstallLocation')
         try {
             $key.SetValue('InstallLocation',(Join-Path $work.FullName 'missing-runtime'))
-            Fill '目标 DLL 路径' (Resolve-Path "$DllFixtures/x86/fixture.dll").Path
-            Invoke-Control '选择目标 DLL'
-            [void](Wait-Element '执行需要 .NET 10 X86 运行时。可以继续静态浏览。' $label)
-            Invoke-Control '在 DLL 工作台打开'
+            Fill 'DLL 文件路径' (Resolve-Path "$DllFixtures/x86/fixture.dll").Path
+            Invoke-Control '打开 DLL'
             [void](Wait-Element '函数入口' $edit)
+            $texts = $window.FindAll(4, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }
+            if (!($texts -like '*执行需要 .NET 10 X86 运行时。可以继续静态浏览。')) { throw 'Missing x86 runtime feedback' }
             'PASS missing x86 runtime leaves static inspection available'
         } finally {
             if ($null -eq $previous) {$key.DeleteValue('InstallLocation')} else {$key.SetValue('InstallLocation',$previous)}

@@ -40,15 +40,14 @@ function Initialize-UxCapture {
 }
 function Check-TargetDll {
     $value = [Windows.Automation.ValuePattern]::Pattern
+    Open-DllFromHome
     foreach ($arch in 'x86','x64') {
         $file = (Resolve-Path "$DllFixtures/$arch/fixture.dll").Path
-        (Wait-Element '目标 DLL 路径' $edit).GetCurrentPattern($value).SetValue($file)
-        Invoke-Control '选择目标 DLL'
-        [void](Wait-Element "当前目标 · fixture.dll · 目标 $($arch.ToUpper()) · 宿主 X64" $label)
-        Invoke-Control '在 DLL 工作台打开'
-        $opened = (Wait-Element 'DLL 文件路径' $edit).GetCurrentPattern($value).Current.Value
-        if ($opened -ne $file) {throw 'DLL context was not transferred'}
-        Open-Targets
+        (Wait-Element 'DLL 文件路径' $edit).GetCurrentPattern($value).SetValue($file)
+        Invoke-Control '打开 DLL'
+        [void](Wait-Element '函数入口' $edit)
+        $texts = $window.FindAll(4, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }
+        if (!($texts -like "$file · 目标 $arch · 宿主 X64 · *")) { throw "Missing $arch architecture feedback" }
     }
 }
 
@@ -64,11 +63,8 @@ function Check-WorkspaceControls {
         if (($names -join ',') -ne '首页,插件管理') { throw "Unexpected View entries: $names" }
         $items[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
-    Open-Targets
-    if (Find-Element '调试目标' $menuItem) { throw 'Unexpected standalone target page' }
-    (Wait-Element '进程 ID' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue([string]$appProcess.Id)
-    Invoke-Control '选择目标进程'
-    [void](Wait-Element "当前目标 · MyDebugTools · PID $($appProcess.Id) · 目标 X64 · 宿主 X64" $label)
+    [void](Wait-Element '启用并打开导出' $button)
+    if ((Find-Element '调试目标' $menuItem) -or (Find-Element '选择 DLL 或进程' $button)) { throw 'Unexpected target picker' }
     Open-Manager
     (Wait-Element '布局' $menuItem).GetCurrentPattern($expand).Expand()
     Invoke-Control '向右停靠' $menuItem
@@ -82,9 +78,8 @@ function Check-WorkspaceControls {
     if ($i -eq 30) { throw 'Empty left pane remained after closing its last page' }
     Toggle-Home
     [void](Wait-Element '首页' $tab)
-    [void](Wait-Element "当前目标 · MyDebugTools · PID $($appProcess.Id) · 目标 X64 · 宿主 X64" $label)
     Check-TargetDll
-    'PASS home PID, x86/x64 DLL handoff, view toggles, split collapse and reopen'
+    'PASS direct x86/x64 DLL selection, view toggles, split collapse and reopen'
 }
 
 function Check-DesktopUx {
@@ -98,19 +93,18 @@ function Check-DesktopUx {
     Resize-TestWindow 580 400
     [void](Wait-Element '启用并打开依赖' $button)
     Snapshot 'home-narrow'
-    Open-Targets
-    Invoke-Control '选择目标进程'
-    [void](Wait-Element '请输入大于 0 的进程 ID。' $label)
+    Open-DllFromHome
+    Invoke-Control '打开 DLL'
     (Wait-Element '诊断详情' $button).GetCurrentPattern($toggle).Toggle()
     $first = (Wait-Element '诊断摘要' $edit).GetCurrentPattern($value).Current.Value
     Invoke-Control '复制诊断信息'
     [void](Wait-Element '已复制诊断信息' $label)
     $actual = Get-Clipboard -Raw
     if ($actual -cne $first) {throw "Clipboard mismatch. UI feedback: $(($window.FindAll(4,[Windows.Automation.Condition]::TrueCondition)|ForEach-Object {$_.Current.Name}) -join ' / ')"}
-    (Wait-Element '进程 ID' $edit).GetCurrentPattern($value).SetValue('abc')
-    Invoke-Control '选择目标进程'
+    (Wait-Element 'DLL 文件路径' $edit).GetCurrentPattern($value).SetValue('missing-example.dll')
+    Invoke-Control '打开 DLL'
     $second = (Wait-Element '诊断摘要' $edit).GetCurrentPattern($value).Current.Value
-    if ($first -eq $second -or !$second.Contains('PID abc')) {throw 'Stale diagnostic'}
+    if ($first -eq $second -or !$second.Contains('missing-example.dll')) {throw 'Stale diagnostic'}
     if (![MyDebugTools.Tests.UxWindow]::OpenClipboard([IntPtr]::Zero)) {throw 'Could not reserve clipboard for failure check'}
     try {
         Invoke-Control '复制诊断信息'
@@ -184,7 +178,7 @@ function Check-DesktopUx {
     Start-Desktop
     [void](Wait-Element 'Web API' $menuItem)
     Check-FloatingUx
-    'PASS DPI ' + $dpi + ', target handoff, docking, draft continuity and layout restart'
+    'PASS DPI ' + $dpi + ', direct DLL selection, docking, draft continuity and layout restart'
 }
 
 function Check-FloatingUx {
@@ -280,8 +274,8 @@ function Check-Appearance {
     Resize-TestWindow 580 400
     [void](Wait-Element '启用并打开监控' $button)
     Snapshot 'narrow'
-    Open-Targets
-    $inputBox = Wait-Element '进程 ID' $edit
+    Open-DllFromHome
+    $inputBox = Wait-Element 'DLL 文件路径' $edit
     [void][MyDebugTools.Tests.UxWindow]::SetForegroundWindow($appProcess.MainWindowHandle)
     $inputBox.SetFocus()
     # Keyboard input is confined to the sandbox session.
@@ -292,7 +286,7 @@ function Check-Appearance {
         [void][MyDebugTools.Tests.UxWindow]::SendMessageW($handle,0x100,13,1)
         [void][MyDebugTools.Tests.UxWindow]::SendMessageW($handle,0x101,13,1)
         "Focused field text: " + $inputBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-        [void](Wait-Element '进程 ID 须为大于 0 的整数。请修改后重试。' $label)
+        [void](Wait-Element '诊断详情' $button)
         Snapshot 'keyboard-error'
         [void][MyDebugTools.Tests.UxWindow]::SendMessageW($handle,0x100,9,1)
         [void][MyDebugTools.Tests.UxWindow]::SendMessageW($handle,0x101,9,1)

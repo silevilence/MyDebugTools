@@ -1,5 +1,6 @@
 namespace MyDebugTools.WebApi
 
+open Avalonia
 open Avalonia.Controls
 open Avalonia.Media
 open MyDebugTools.Contracts
@@ -23,6 +24,7 @@ type ResponseView(events: Events) =
         | Ok text -> code.SetLanguage(media); code.Text <- text; host.Content <- code; message.Text <- ""
         | Error msg -> host.Content <- raw; message.Text <- msg)
     let html = button events "静态预览" (fun () ->
+        message.Text <- ""
         preview.Children.Clear()
         for tag, text in Presentation.htmlBlocks (value raw) do
             let block = SelectableTextBlock(Text = text, TextWrapping = TextWrapping.Wrap)
@@ -33,20 +35,32 @@ type ResponseView(events: Events) =
             if tag = "pre" then block.FontFamily <- FontFamily("Consolas")
             preview.Children.Add block
         host.Content <- preview)
+    let showHeaders = button events "响应头" (fun () -> host.Content <- headers; message.Text <- "")
+    let modes = [original; formatted; html; showHeaders]
     let selectMode (chosen: Button) =
-        for b in [original; formatted; html] do
+        for b in modes do
             if b = chosen then b.Classes.Add("accent") else b.Classes.Remove("accent") |> ignore
-    let result = stack [ WorkspaceUi.section "响应头"; headers; WorkspaceUi.section "响应正文"; row [original; formatted; html]; message; host ]
+    let result = stack [ row [original; formatted; html; showHeaders]; message; host ]
     do
-        for b in [original; formatted; html] do events.Watch(b.Click.Subscribe(fun _ -> selectMode b))
+        events.Watch(message.GetObservable(TextBlock.TextProperty).Subscribe(fun text -> message.IsVisible <- not (System.String.IsNullOrEmpty text)))
+        for b in modes do events.Watch(b.Click.Subscribe(fun _ -> selectMode b))
         result.IsVisible <- false
         headers.FontFamily <- FontFamily("Consolas")
         headers.IsReadOnly <- true
         raw.IsReadOnly <- true
+        raw.FontFamily <- FontFamily("Consolas")
         formatted.IsVisible <- false
         html.IsVisible <- false
         host.Content <- raw
     member _.Content = stack [subject; result]
+    member _.Reset() =
+        subject.Text <- "尚未发送请求。"
+        result.IsVisible <- false
+        host.Content <- raw
+        headers.Text <- ""
+        raw.Text <- ""
+        code.Text <- ""
+        preview.Children.Clear()
     member _.Show(reply: Reply, request: string) =
         selectMode original
         subject.Text <- $"{request} · {reply.Summary} · {reply.ElapsedMs} ms"

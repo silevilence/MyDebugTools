@@ -52,7 +52,7 @@ class Echo(BaseHTTPRequestHandler):
         except (ConnectionError, OSError):
             pass
 
-    do_GET = do_POST = do_CHECK = handle_request
+    do_GET = do_POST = do_PATCH = do_CHECK = handle_request
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)

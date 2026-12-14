@@ -19,7 +19,7 @@ let private row (controls: Control list) =
     for c in controls do panel.Children.Add c
     panel
 
-let plugin (window: Window) (host: Host) (requests: IObservable<string * string option>) =
+let plugin (window: Window) (host: Host) (requests: IObservable<string>) =
     { new IDesktopPlugin with
         member _.Activate registry =
             PageDocumentation.describe registry "dll.debugger" "浏览 DLL 并使用已注册的工具页签"
@@ -113,8 +113,11 @@ let plugin (window: Window) (host: Host) (requests: IObservable<string * string 
                         match exports.SelectedItem with
                         | :? Export as item -> entry.Text <- item.Entry
                         | _ -> ())
+                    let fileReport = DiagnosticPanel()
                     let openFile file =
                         try
+                            fileReport.Clear()
+                            if String.IsNullOrWhiteSpace file then invalidOp "请填写 DLL 文件路径。"
                             let loaded = DllImage.Open file
                             remember()
                             activeKey <- None
@@ -133,11 +136,16 @@ let plugin (window: Window) (host: Host) (requests: IObservable<string * string 
                                 exports.SelectedIndex <- 0
                                 entry.Text <- loaded.Exports[0].Entry
                                 selectEntry()
-                            status.Text <- $"{loaded.Path} · {loaded.Architecture} · {loaded.Exports.Count} 项导出 · {loaded.Symbols.Status}"
+                            let arch = if loaded.Architecture = "x86" then X86 else X64
+                            let target, available = Targets.inspectArchitecture (DllFile loaded.Path) arch
+                            host.Target <- Some target
+                            let runtime = if available then "" else $" · 执行需要 .NET 10 {arch} 运行时。可以继续静态浏览。"
+                            status.Text <- $"{loaded.Path} · 目标 {arch} · 宿主 {Runtime.InteropServices.RuntimeInformation.ProcessArchitecture} · {loaded.Exports.Count} 项导出 · {loaded.Symbols.Status}{runtime}"
                             for _, _, view in mounted do view.OpenFile loaded.Path
                         with e ->
                             let active = image |> Option.map _.Path |> Option.defaultValue "无"
                             status.Text <- $"打开 {file} 失败 · {e.Message}　当前 DLL · {active}"
+                            fileReport.Show("DLL 工作台", "打开 DLL", string file, e.Message)
                     header.Children.Add(WorkspaceUi.title "DLL 工作台")
                     let openButton = button "打开 DLL" (fun () -> openFile path.Text)
                     openButton.Classes.Add "accent"
@@ -153,6 +161,7 @@ let plugin (window: Window) (host: Host) (requests: IObservable<string * string 
                     path.KeyDown.Add(fun e ->
                         if e.Key = Avalonia.Input.Key.Enter then openFile path.Text; e.Handled <- true)
                     header.Children.Add status
+                    header.Children.Add fileReport.Control
                     panel.IsVisible <- false
                     panel.Children.Add(TextBlock(Text = "筛选导出"))
                     panel.Children.Add filter
@@ -318,8 +327,7 @@ let plugin (window: Window) (host: Host) (requests: IObservable<string * string 
                                        member _.Dispose() =
                                            for _, _, view in mounted do view.Close() }
                     syncTabs()
-                    registry.Own(requests.Subscribe(fun (title, file) ->
-                        file |> Option.iter openFile
+                    registry.Own(requests.Subscribe(fun title ->
                         tabs.Items |> Seq.cast<TabItem> |> Seq.tryFind (fun item -> string item.Header = title)
                         |> Option.iter (fun item -> tabs.SelectedItem <- item)))
                     let layout = DockPanel()

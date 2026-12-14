@@ -38,11 +38,7 @@ let forProcess pid =
     let machine = if processMachine = 0us then nativeMachine else processMachine
     architecture (LanguagePrimitives.EnumOfValue machine)
 
-let inspect source =
-    let arch =
-        match source with
-        | DllFile path -> forFile path
-        | ProcessId pid -> forProcess pid
+let inspectArchitecture source arch =
     let name, programFiles =
         match arch with
         | X86 -> "x86", Environment.SpecialFolder.ProgramFilesX86
@@ -60,6 +56,13 @@ let inspect source =
         File.Exists executable && Directory.Exists runtime &&
         (Directory.EnumerateDirectories(runtime, "10.*") |> Seq.isEmpty |> not)
     { Source = source; Architecture = arch; DotNetPath = executable }, available
+
+let inspect source =
+    let arch =
+        match source with
+        | DllFile path -> forFile path
+        | ProcessId pid -> forProcess pid
+    inspectArchitecture source arch
 
 let resolve source =
     let target, available = inspect source

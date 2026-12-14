@@ -33,7 +33,6 @@ function Check-WebApi {
     }
     function Send-Request {
         Invoke-Control '发送'
-        Invoke-Control '查看响应'
         [void](Wait-Element '响应原文' $edit)
         [void](Wait-Element '发送' $button)
     }
@@ -43,16 +42,13 @@ function Check-WebApi {
         Invoke-Control 'Web API' $menuItem
     }
     function New-Draft {
-        Use-Tab '接口定义'
-        Invoke-Control '新建临时请求'
+        Invoke-Control '新建请求'
         if (Find-Element '保留草稿并继续' $button) { Invoke-Control '保留草稿并继续' }
         [void](Wait-Element '添加参数' $button)
     }
     function Open-Saved {
-        Use-Tab '接口定义'
-        (Wait-Element '验收目录' $listItem).GetCurrentPattern($select).Select()
-        (Wait-Element '查询订单' $listItem).GetCurrentPattern($select).Select()
-        Invoke-Control '打开接口'
+        Invoke-Control 'CHECK  查询订单'
+        [void](Wait-Element '已打开 · 查询订单' $label)
         [void](Wait-Element '添加参数' $button)
     }
     function Read-Json { (Read-Field '响应原文') | ConvertFrom-Json }
@@ -68,9 +64,19 @@ function Check-WebApi {
     try {
         for ($i = 0; $i -lt 50 -and !(Test-Path $portFile); $i++) { Start-Sleep -Milliseconds 100 }
         $base = "http://127.0.0.1:$(Get-Content -Raw $portFile)"
-        Enable-Web
+        . "$PSScriptRoot/DesktopUx.ps1"
+        Initialize-UxCapture
+        $dpi = [MyDebugTools.Tests.UxWindow]::GetDpiForWindow($appProcess.MainWindowHandle)
+        [void](Wait-Element '启用并打开请求' $button)
+        if (Find-Element '选择 DLL 或进程' $button) { throw 'Unexpected home target selector' }
+        Snapshot 'home'
+        Invoke-Control '启用并打开请求'
+        $library = Wait-Element '搜索接口' $edit
+        if ($library.Current.BoundingRectangle.Right -gt (Wait-Element 'URL' $edit).Current.BoundingRectangle.Left) { throw 'Expected library to the left of request' }
+        Snapshot 'web-start'
         Write-Field 'URL' "$base/lookup"
-        Write-Field 'HTTP 方法' 'CHECK'
+        Choose 'HTTP 方法' '自定义'
+        Write-Field '自定义方法' 'CHECK'
         Invoke-Control '添加参数'
         Write-Field '参数名' 'id'
         $expander = Wait-Element '参数定义' $button
@@ -78,10 +84,9 @@ function Check-WebApi {
         Write-Field '默认值' '1001'
         Write-Field '说明' '订单编号'
         Write-Field '类型' 'integer'
-        Use-Tab '接口定义'
         Write-Field '目录' '验收目录'
         Write-Field '接口名称' '查询订单'
-        Invoke-Control '保存定义'
+        Invoke-Control '保存'
         [void](Wait-Element '已保存 · 查询订单' $label)
         Open-Saved
         Assert-Same '1001' (Read-Field '实参')
@@ -89,10 +94,31 @@ function Check-WebApi {
         $seen = Read-Json
         Assert-Same 'CHECK' $seen.method
         Assert-Same '1001' $seen.query.id[0]
+        Snapshot 'web-response'
+        Resize-TestWindow 580 400
+        Invoke-Control '接口管理'
+        [void](Wait-Element 'CHECK  查询订单' $button)
+        Invoke-Control '返回请求'
+        Assert-Same "$base/lookup" (Read-Field 'URL')
+        Invoke-Control '查看响应'
+        Assert-Same '1001' (Read-Json).query.id[0]
+        Snapshot 'web-narrow'
+        Resize-TestWindow 860 580
+        Write-Field '搜索接口' 'not-found'
+        [void](Wait-Element '没有匹配的接口。' $label)
+        Write-Field '搜索接口' '订单'
+        [void](Wait-Element 'CHECK  查询订单' $button)
+        Write-Field '搜索接口' ''
         Use-Tab '参数'
         Write-Field '实参' '1002'
         Send-Request
         Assert-Same '1002' (Read-Json).query.id[0]
+        Invoke-Control '新建请求'
+        Invoke-Control '取消切换'
+        Assert-Same '1002' (Read-Field '实参')
+        New-Draft
+        Invoke-Control '草稿 1 · CHECK 查询订单'
+        Assert-Same '1002' (Read-Field '实参')
         New-Draft
         Write-Field 'URL' "$base/temp"
         Send-Request
@@ -128,10 +154,24 @@ function Check-WebApi {
         Use-Tab '参数'
         (Wait-Element '参数定义' $button).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
         Write-Field '默认值' '1003'
-        Use-Tab '接口定义'
-        Invoke-Control '保存定义'
+        Invoke-Control '保存'
         Open-Saved
         Assert-Same '1003' (Read-Field '实参')
+        New-Draft
+        Choose 'HTTP 方法' 'PATCH'
+        Write-Field 'URL' "$base/patch"
+        Write-Field '接口名称' '测试修改'
+        Invoke-Control '保存'
+        Invoke-Control 'PATCH  测试修改'
+        Send-Request
+        Assert-Same 'PATCH' (Read-Json).method
+        Invoke-Control '删除接口'
+        Invoke-Control '取消删除'
+        Invoke-Control '删除接口'
+        Invoke-Control '确认删除'
+        [void](Wait-Element '接口已删除，当前输入已保留为临时请求。' $label)
+        if (Find-Element 'PATCH  测试修改' $button) { throw 'Deleted endpoint still listed' }
+        Assert-Same "$base/patch" (Read-Field 'URL')
         New-Draft
         Write-Field 'URL' "$base/path/{part}?keep=1"
         Invoke-Control '添加参数'
@@ -150,7 +190,7 @@ function Check-WebApi {
         'PASS explicit default update, encoded path and custom header'
 
         New-Draft
-        Write-Field 'HTTP 方法' 'POST'
+        Choose 'HTTP 方法' 'POST'
         Write-Field 'URL' "$base/echo"
         Use-Tab '正文'
         Choose '正文类型' '原始文本'
@@ -209,7 +249,7 @@ function Check-WebApi {
         Assert-Same '00017fff' $parts[1][1]
         New-Draft
         Write-Field 'URL' "$base/echo"
-        Write-Field 'HTTP 方法' 'POST'
+        Choose 'HTTP 方法' 'POST'
         Use-Tab '正文'
         Choose '正文类型' '二进制文件'
         Write-Field '二进制文件路径' $file
@@ -229,6 +269,7 @@ function Check-WebApi {
             $raw = Read-Field '响应原文'
             if ($route -eq 'html') {
                 Status-Matches 'HTTP 503.*ms'
+                Invoke-Control '响应头'
                 if ((Read-Field '响应头') -notmatch 'X-Echo: local') { throw 'Missing response header' }
                 Invoke-Control '静态预览'
                 [void](Wait-Element '服务维护中' $label)
@@ -243,6 +284,7 @@ function Check-WebApi {
             Assert-Same $raw (Read-Field '响应原文')
         }
         Write-Field 'URL' "$base/slow"
+        Use-Tab '设置'
         Write-Field '超时秒数' '1'
         Invoke-Control '发送'
         Status-Matches '请求超时.*ms'

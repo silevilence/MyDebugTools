@@ -48,81 +48,6 @@ type private ShellMenuItem(title: string) =
 let private button (label: string) (run: unit -> unit) =
     Button.create [ Button.content label; Button.onClick (fun _ -> run()) ]
 
-let private targets (window: Window) (host: Host) openTask =
-    let active = TextBlock(Text = "当前目标 · 尚未选择", TextWrapping = Media.TextWrapping.Wrap)
-    let feedback = TextBlock(TextWrapping = Media.TextWrapping.Wrap)
-    let diagnostics = DiagnosticPanel()
-    let pid = TextBox(PlaceholderText = "进程 ID")
-    AutomationProperties.SetName(pid, "进程 ID")
-    let file = TextBox(PlaceholderText = "DLL 文件路径")
-    AutomationProperties.SetName(file, "目标 DLL 路径")
-    let next = Button(IsVisible = false)
-    let show action subject source =
-        try
-            let target, runtime = Targets.inspect (source())
-            let name =
-                match target.Source with
-                | DllFile path -> Path.GetFileName path
-                | ProcessId id ->
-                    use proc = Diagnostics.Process.GetProcessById id
-                    $"{proc.ProcessName} · PID {id}"
-            host.Target <- Some target
-            active.Text <- $"当前目标 · {name} · 目标 {target.Architecture} · 宿主 {Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}"
-            feedback.Text <- if runtime then "所需运行时已安装。" else $"执行需要 .NET 10 {target.Architecture} 运行时。可以继续静态浏览。"
-            diagnostics.Clear()
-            next.Content <- match target.Source with DllFile _ -> "在 DLL 工作台打开" | ProcessId _ -> "进入监控准备"
-            next.IsVisible <- true
-        with e ->
-            feedback.Text <-
-                match e with
-                | :? IO.FileNotFoundException | :? IO.DirectoryNotFoundException -> "文件不存在。请检查路径或重新选择 DLL。"
-                | :? ComponentModel.Win32Exception as err when err.NativeErrorCode = 87 -> "进程已退出或不存在。请重新选择进程。"
-                | :? BadImageFormatException -> "文件不是可识别的 DLL。请重新选择。"
-                | _ -> e.Message
-            diagnostics.Show("调试目标", action, subject, feedback.Text + Environment.NewLine + e.Message)
-            if action = "选择进程" then pid.Focus() |> ignore
-    let openFile path =
-        show "选择文件" (string path) (fun () ->
-            if String.IsNullOrWhiteSpace path then invalidOp "请填写 DLL 文件路径。"
-            DllFile(Path.GetFullPath path))
-    next.Click.Add(fun _ ->
-        match host.Target |> Option.map _.Source with
-        | Some (DllFile path) -> openTask ["dll.debugger"] "dll.debugger" "导出" (Some path)
-        | Some (ProcessId _) -> openTask ["api.monitor"] "api.monitor" "" None
-        | None -> ())
-    let panel = StackPanel(Spacing = 8.)
-    let fileSection = StackPanel(Spacing = 8.)
-    fileSection.Children.Add(WorkspaceUi.section "DLL 文件路径")
-    let browse = button "浏览 DLL…" (fun () ->
-        task {
-            let! files = window.StorageProvider.OpenFilePickerAsync(FilePickerOpenOptions(Title = "选择目标 DLL"))
-            if files.Count > 0 then
-                file.Text <- files[0].TryGetLocalPath()
-                openFile file.Text
-        } |> ignore) |> VirtualDom.create
-    fileSection.Children.Add(WorkspaceUi.commandLine file browse)
-    fileSection.Children.Add(button "选择目标 DLL" (fun () -> openFile file.Text) |> VirtualDom.create)
-    file.KeyDown.Add(fun e ->
-        if e.Key = Input.Key.Enter then openFile file.Text; e.Handled <- true)
-    panel.Children.Add(WorkspaceUi.surface fileSection)
-    let selectProcess () =
-        show "选择进程" ("PID " + string pid.Text) (fun () ->
-            if String.IsNullOrWhiteSpace pid.Text then invalidOp "请输入大于 0 的进程 ID。"
-            match Int32.TryParse pid.Text with
-            | true, id when id > 0 -> ProcessId id
-            | _ -> invalidOp "进程 ID 须为大于 0 的整数。请修改后重试。")
-    let processSection = StackPanel(Spacing = 8.)
-    processSection.Children.Add(WorkspaceUi.section "进程 ID")
-    processSection.Children.Add(WorkspaceUi.commandLine pid (button "选择目标进程" selectProcess |> VirtualDom.create))
-    panel.Children.Add(WorkspaceUi.surface processSection)
-    panel.Children.Add active
-    panel.Children.Add next
-    pid.KeyDown.Add(fun e ->
-        if e.Key = Input.Key.Enter then selectProcess(); e.Handled <- true)
-    panel.Children.Add feedback
-    panel.Children.Add diagnostics.Control
-    panel
-
 type MainWindow() as window =
     inherit Window(Title = "MyDebugTools", Width = 860., Height = 580., MinWidth = 580., MinHeight = 400.)
     let host = new Host()
@@ -155,9 +80,8 @@ type MainWindow() as window =
     let expandedPlugins = HashSet<string>()
     let mutable closeAfterChange = false
     let mutable current = "core.home"
-    let dllRequests = Event<string * string option>()
+    let dllRequests = Event<string>()
     let home = StackPanel(Spacing = 12.)
-    let targetPicker = Expander(Header = "选择 DLL 或进程", HorizontalAlignment = HorizontalAlignment.Stretch)
     let mutable homeFirstAction: Button option = None
     let homeMessage = TextBlock(TextWrapping = Media.TextWrapping.Wrap)
     let mutable opening = false
@@ -278,7 +202,7 @@ type MainWindow() as window =
             cache.Add(id, control)
             workspace.Show(id, page.Title, control)
 
-    and openTask plugins destination tab file =
+    and openTask plugins destination tab =
         if not opening then
             opening <- true
             home.IsEnabled <- false
@@ -289,7 +213,7 @@ type MainWindow() as window =
                             if not (host.Enabled id) then do! catalog.EnableAsync(id, ignore)
                         current <- destination
                         refresh()
-                        if destination = "dll.debugger" then dllRequests.Trigger(tab, file)
+                        if destination = "dll.debugger" then dllRequests.Trigger tab
                         pageArea.Focus() |> ignore
                     with e -> homeMessage.Text <- $"打开失败。请到插件管理检查所需插件。{e.GetBaseException().Message}"
                 finally
@@ -437,7 +361,7 @@ type MainWindow() as window =
                 let caption = if missing then $"启用并打开{label}" else $"打开{label}"
                 let b = Button(Content = caption)
                 if homeFirstAction.IsNone then homeFirstAction <- Some b
-                b.Click.Add(fun _ -> openTask plugins page tab None)
+                b.Click.Add(fun _ -> openTask plugins page tab)
                 commands.Children.Add b
             Grid.SetRow(commands, 2)
             line.Children.Add commands
@@ -447,7 +371,7 @@ type MainWindow() as window =
             "依赖", ["dll.debugger"; "dll.dependencies"], "dll.debugger", "依赖" ]
         group "M1,12 H6 L9,3 L13,18 L16,9 L18,12 H23 V14 H17 L16.5,13 L13,23 L9,9 L7.5,14 H1 Z" "API 监控" "选择要观察的函数，按线程和函数筛选调用记录。" [
             "监控", ["api.monitor"], "api.monitor", "" ]
-        group "M2,5 L11,12 L2,19 V16 L7,12 L2,8 Z M12,17 H22 V19 H12 Z" "Web API" "编写 HTTP 请求，检查响应并回看发送历史。" [
+        group "M2,5 L11,12 L2,19 V16 L7,12 L2,8 Z M12,17 H22 V19 H12 Z" "Web API" "管理接口，发送 HTTP 请求并查看响应和历史。" [
             "请求", ["web.api"], "web.api", "" ]
         group "M2,3 H22 V17 H13 V20 H18 V22 H6 V20 H11 V17 H2 Z M4,5 V15 H20 V5 Z" "模拟设备" "接收通信数据，模拟设备响应。" [
             "模拟设备", ["devices"], "devices", "" ]
@@ -456,7 +380,6 @@ type MainWindow() as window =
             if (e.NewSize.Width >= 740.) <> (cards.ColumnDefinitions.Count = 4) then arrange e.NewSize.Width)
         home.Children.Add cards
         home.Children.Add homeMessage
-        home.Children.Add targetPicker
         home.Children.Add versionBar
         if manager.Children.Count > 0 then buildManager()
         for page in pages do
@@ -726,8 +649,7 @@ type MainWindow() as window =
         views.SubmenuOpened.Add(fun _ ->
             for page, item in Seq.zip host.Pages (views.Items |> Seq.cast<MenuItem>) do item.IsChecked <- workspace.IsOpen page.Id)
         pageArea.Focusable <- true
-        targetPicker.Content <- targets window host openTask
-        corePage "打开调试工具、选择 DLL 或进程并查看宿主更新" { Id = "core.home"; Title = "首页"; Create = fun () -> ScrollViewer(Content = home) }
+        corePage "打开调试工具并查看宿主更新" { Id = "core.home"; Title = "首页"; Create = fun () -> ScrollViewer(Content = home) }
         corePage "管理已安装插件、本地开发目录和 MCP 连接" { Id = "core.manager"; Title = "插件管理"; Create = fun () -> buildManager(); ScrollViewer(Content = manager) }
         host.Add { Id = "dll.debugger"; Title = "DLL 工作台"; Core = false; Create = fun () -> DllWorkbench.plugin window host dllRequests.Publish }
         host.Add { Id = "sample.workbench"; Title = "工作台"; Core = false; Create = fun () -> Workbench() }
@@ -830,20 +752,23 @@ type MainWindow() as window =
                 if host.Plugins |> List.exists (fun p -> p.Id = id) then
                     try host.Enable id with e -> feedback.Text <- e.Message
             let lookup id =
-                host.Pages |> List.tryFind (fun p -> p.Id = id) |> Option.map (fun page ->
+                let findPage () = host.Pages |> List.tryFind (fun p -> p.Id = id)
+                findPage() |> Option.map (fun page ->
                     let slot = Border()
+                    // A restored view can outlive its plugin through UI automation.
+                    // Keep only the ID, never the old page factory, on the slot.
                     slot.AttachedToVisualTree.Add(fun _ ->
                         if isNull slot.Child then
-                            try slot.Child <- page.Create()
-                            with e ->
-                                slot.Child <- TextBlock(Text = $"无法打开{page.Title} · {e.Message}", TextWrapping = Media.TextWrapping.Wrap))
+                            findPage() |> Option.iter (fun active ->
+                                try slot.Child <- active.Create()
+                                with e ->
+                                    slot.Child <- TextBlock(Text = $"无法打开{active.Title} · {e.Message}", TextWrapping = Media.TextWrapping.Wrap)))
                     cache[id] <- slot
                     page.Title, (slot :> Control))
             current <- workspace.Restore(enable, lookup) |> Option.defaultValue current
             workspace.Forget "core.targets"
             if current = "core.targets" then
                 current <- "core.home"
-                targetPicker.IsExpanded <- true
         with e -> feedback.Text <- $"布局无法恢复，已使用默认工作区。{e.Message}"
         refresh()
 

@@ -24,6 +24,9 @@
   <Style Selector="TextBox, ComboBox, Button">
     <Setter Property="BorderBrush" Value="{DynamicResource WorkspaceControlBorder}" />
   </Style>
+  <Style Selector="TextBox.request-field">
+    <Setter Property="PlaceholderForeground" Value="{DynamicResource ToolInk}" />
+  </Style>
   <Style Selector="Border.workspace-page">
     <Setter Property="Background" Value="{DynamicResource WorkCanvas}" />
     <Setter Property="Padding" Value="16,12" />
