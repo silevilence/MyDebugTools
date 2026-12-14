@@ -66,3 +66,5 @@ Status: ready-for-agent
 - [x] 2026-12-14 [目录选择、空分栏与窗口开关](issues/23-workspace-controls.md) 已完成。视图与布局菜单分开。目标选择的后续改动见 24。
 
 - [x] 2026-12-14 [在工具内选择目标](issues/24-local-targets.md) 已完成，发布版已验证 DLL 工作台和监控页。
+
+- [x] 2026-12-14 [手动切换主题](issues/25-theme-selection.md) 已完成，已验证即时切换、草稿保留、重启恢复和窄窗入口。

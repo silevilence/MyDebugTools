@@ -12,6 +12,7 @@
     <Compile Include="DllWorkbench.fs" />
     <Compile Include="Workspace.fs" />
     <Compile Include="Updates.fs" />
+    <Compile Include="Theme.fs" />
     <Compile Include="Shell.fs" />
     <PackageReference Include="NetSparkleUpdater.SparkleUpdater" Version="3.1.0" />
     <AssemblyMetadata Include="UpdatePublicKey" Value="$(UpdatePublicKey)" />

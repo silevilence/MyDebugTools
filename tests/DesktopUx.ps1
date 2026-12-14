@@ -297,3 +297,61 @@ function Check-Appearance {
     Open-Manager
     Snapshot 'table'
 }
+
+function Check-Theme {
+    Initialize-UxCapture
+    $dpi = [MyDebugTools.Tests.UxWindow]::GetDpiForWindow($appProcess.MainWindowHandle)
+    $file = Join-Path $work.FullName 'MyDebugTools/theme.txt'
+    $value = [Windows.Automation.ValuePattern]::Pattern
+    $system = if ((Get-ItemPropertyValue 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Themes/Personalize' AppsUseLightTheme -ErrorAction SilentlyContinue) -eq 0) { 'dark' } else { 'light' }
+    function Choose-Theme($title, $key) {
+        (Wait-Element '主题' $menuItem).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Invoke-Control $title $menuItem
+        for ($i=0; $i -lt 30; $i++) {
+            if ((Test-Path -LiteralPath $file) -and [IO.File]::ReadAllText($file) -eq $key) { return }
+            Start-Sleep -Milliseconds 50
+        }
+        throw "Theme was not saved: $key"
+    }
+    function Check-Canvas($name, $mode) {
+        for ($attempt=0; $attempt -lt 8; $attempt++) {
+            Start-Sleep -Milliseconds 150
+            Snapshot $name
+            $image = [Drawing.Bitmap]::new((Join-Path $evidence "$name.png"))
+            try {
+                # Sample a grid across the workspace, independent of the window frame and DPI.
+                $brightness = 0.0
+                for ($x=1; $x -lt 24; $x++) {
+                    for ($y=5; $y -lt 24; $y++) {
+                        $brightness += $image.GetPixel([int]($image.Width*$x/24),[int]($image.Height*$y/24)).GetBrightness()
+                    }
+                }
+                $average = $brightness / (23 * 19)
+                if (($mode -eq 'dark' -and $average -lt 0.35) -or ($mode -eq 'light' -and $average -gt 0.75)) { return }
+            } finally { $image.Dispose() }
+        }
+        throw "Unexpected $mode workspace colors in $name"
+    }
+    [void](Wait-Element '启用并打开请求' $button)
+    Check-Canvas 'theme-default' $system
+    Invoke-Control '启用并打开请求'
+    $draft = 'http://localhost/unsent'
+    (Wait-Element 'URL' $edit).GetCurrentPattern($value).SetValue($draft)
+    foreach ($option in @(@('浅色','light'),@('深色','dark'))) {
+        Choose-Theme $option[0] $option[1]
+        Check-Canvas "theme-$($option[1])" $option[1]
+        if ((Wait-Element 'URL' $edit).GetCurrentPattern($value).Current.Value -ne $draft) { throw 'Theme switch lost draft' }
+    }
+    $opposite = if ($system -eq 'light') { 'dark' } else { 'light' }
+    if ($opposite -eq 'light') { Choose-Theme '浅色' 'light' }
+    [void]$appProcess.CloseMainWindow()
+    if (!$appProcess.WaitForExit(5000)) { throw 'Theme restart timed out' }
+    Start-Desktop
+    Invoke-Control 'Web API' $menuItem
+    [void](Wait-Element 'URL' $edit)
+    Check-Canvas 'theme-restored' $opposite
+    Resize-TestWindow 580 400
+    Choose-Theme '跟随系统' 'system'
+    Check-Canvas 'theme-system' $system
+    'PASS default, light, dark, draft retained, restart and narrow system mode'
+}

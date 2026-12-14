@@ -48,7 +48,7 @@ type private ShellMenuItem(title: string) =
 let private button (label: string) (run: unit -> unit) =
     Button.create [ Button.content label; Button.onClick (fun _ -> run()) ]
 
-type MainWindow() as window =
+type MainWindow(theme: ThemeSettings) as window =
     inherit Window(Title = "MyDebugTools", Width = 860., Height = 580., MinWidth = 580., MinHeight = 400.)
     let host = new Host()
     let catalog = LocalPlugins(host, Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "MyDebugTools", "plugins.json"))
@@ -69,6 +69,7 @@ type MainWindow() as window =
     let pageArea = workspace.Control
     let views = ShellMenuItem("视图")
     let layoutMenu = ShellMenuItem("布局")
+    let themeMenu = ShellMenuItem("主题")
     let toolMenu = ShellMenuItem("工具")
     let manager = StackPanel(Spacing = 8.)
     let feedback = TextBlock(TextWrapping = Media.TextWrapping.Wrap)
@@ -302,7 +303,7 @@ type MainWindow() as window =
                 cache.Remove id |> ignore
         clearMenu menu navigationHandlers
         toolMenu.Items.Clear()
-        let compact = window.ClientSize.Width < 760. || pages.Length > 7
+        let compact = window.ClientSize.Width < 760. || pages.Length > 6
         for page in pages do
             let item = ShellMenuItem(page.Title)
             let pageId = page.Id
@@ -328,6 +329,7 @@ type MainWindow() as window =
         navigationHandlers.Add(reset.Click.Subscribe(fun _ -> workspace.Reset()))
         layoutMenu.Items.Add reset |> ignore
         menu.Items.Add layoutMenu |> ignore
+        menu.Items.Add themeMenu |> ignore
         home.Children.Clear()
         homeFirstAction <- None
         home.Children.Add(WorkspaceUi.title "开始调试")
@@ -648,6 +650,13 @@ type MainWindow() as window =
             if current = id then updateNavigation (workspace.LastOpen |> Option.defaultValue ""))
         views.SubmenuOpened.Add(fun _ ->
             for page, item in Seq.zip host.Pages (views.Items |> Seq.cast<MenuItem>) do item.IsChecked <- workspace.IsOpen page.Id)
+        for mode, title in [FollowSystem, "跟随系统"; Light, "浅色"; Dark, "深色"] do
+            let item = ShellMenuItem(title, ToggleType = MenuItemToggleType.Radio, GroupName = "theme",
+                                     IsChecked = (theme.Selected = mode))
+            item.Click.Add(fun _ ->
+                item.IsChecked <- true
+                actionResult.Text <- theme.Select mode |> Option.defaultValue "")
+            themeMenu.Items.Add item |> ignore
         pageArea.Focusable <- true
         corePage "打开调试工具并查看宿主更新" { Id = "core.home"; Title = "首页"; Create = fun () -> ScrollViewer(Content = home) }
         corePage "管理已安装插件、本地开发目录和 MCP 连接" { Id = "core.manager"; Title = "插件管理"; Create = fun () -> buildManager(); ScrollViewer(Content = manager) }

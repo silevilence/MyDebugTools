@@ -92,6 +92,7 @@ let create (subscriptions: Subscriptions.Group) analysis picked =
                           drawLinks nodes pairs active (brush "TextControlForeground" Brushes.Gray) (brush "SystemControlHighlightAccentBrush" Brushes.DodgerBlue) ctx),
                                                            Width = canvas.Width, Height = canvas.Height)
     subscriptions.Add lines
+    subscriptions.Add(canvas.ActualThemeVariantChanged.Subscribe(fun _ -> lines.InvalidateVisual()))
     canvas.Children.Add lines
     let details = StackPanel(Spacing = 3., Margin = Thickness(4.))
     let detail text = details.Children.Add(SelectableTextBlock(Text = text, TextWrapping = TextWrapping.Wrap))
