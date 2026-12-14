@@ -1,7 +1,7 @@
 # Run from the repository root with PowerShell 7 after publishing src/Desktop.
 [CmdletBinding()]
 param([string]$Publish = 'artifacts/publish', [string]$DllFixtures = 'tests/DllDebugger.Tests/bin/Release/net10.0',
-      [string]$EchoPortFile = 'C:/Evidence/echo-port', [switch]$ModbusOnly, [switch]$DeviceRestartOnly, [switch]$DevicesOnly, [switch]$DeveloperOnly, [switch]$HandoffOnly, [switch]$NavigationOnly, [switch]$PointerOnly, [switch]$PackagesOnly, [switch]$ReportsOnly, [switch]$ThemeOnly, [switch]$AppearanceOnly, [switch]$FloatingOnly, [switch]$UxOnly, [switch]$DllOnly, [switch]$MonitorOnly, [string]$PreviousMonitorPlugin, [switch]$DependenciesOnly, [switch]$WebApiOnly)
+      [string]$EchoPortFile = 'C:/Evidence/echo-port', [switch]$MeterOnly, [switch]$ModbusOnly, [switch]$DeviceRestartOnly, [switch]$DevicesOnly, [switch]$DeveloperOnly, [switch]$HandoffOnly, [switch]$NavigationOnly, [switch]$PointerOnly, [switch]$PackagesOnly, [switch]$ReportsOnly, [switch]$ThemeOnly, [switch]$AppearanceOnly, [switch]$FloatingOnly, [switch]$UxOnly, [switch]$DllOnly, [switch]$MonitorOnly, [string]$PreviousMonitorPlugin, [switch]$DependenciesOnly, [switch]$WebApiOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -298,14 +298,14 @@ try {
         Copy-Item -LiteralPath $PreviousMonitorPlugin -Destination $liveMonitor
         $exe = Join-Path $desktopCopy 'MyDebugTools.exe'
     }
-    if (!$ModbusOnly -and !$DeviceRestartOnly -and !$DevicesOnly -and !$DeveloperOnly -and !$HandoffOnly -and !$NavigationOnly -and !$PointerOnly -and !$PackagesOnly -and !$ReportsOnly -and !$ThemeOnly -and !$AppearanceOnly -and !$FloatingOnly -and !$UxOnly -and !$DllOnly -and !$MonitorOnly -and !$DependenciesOnly -and !$WebApiOnly) {
+    if (!$MeterOnly -and !$ModbusOnly -and !$DeviceRestartOnly -and !$DevicesOnly -and !$DeveloperOnly -and !$HandoffOnly -and !$NavigationOnly -and !$PointerOnly -and !$PackagesOnly -and !$ReportsOnly -and !$ThemeOnly -and !$AppearanceOnly -and !$FloatingOnly -and !$UxOnly -and !$DllOnly -and !$MonitorOnly -and !$DependenciesOnly -and !$WebApiOnly) {
         Build-Sample ThirdPartyTools $thirdPartyDir '-p:SampleRevision=1'
         Build-Sample Workbench $providerDir '-p:SummaryVersion=1'
     }
     Start-Desktop
     if ($ModbusOnly) { . "$PSScriptRoot/DesktopModbus.ps1"; Check-Modbus; return }
     if ($DeviceRestartOnly) { . "$PSScriptRoot/DesktopDevices.ps1"; Check-DeviceRestart; return }
-    if ($DevicesOnly) { . "$PSScriptRoot/DesktopDeveloper.ps1"; Check-DeveloperMcp -Devices; return }
+    if ($DevicesOnly -or $MeterOnly) { . "$PSScriptRoot/DesktopDeveloper.ps1"; Check-DeveloperMcp -Devices; return }
     if ($HandoffOnly) {
         . "$PSScriptRoot/DesktopUx.ps1"
         Check-WorkspaceControls

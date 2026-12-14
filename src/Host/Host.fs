@@ -31,11 +31,21 @@ type Host() =
     let tabsChanged = Event<unit>()
 
     let protocols = ResizeArray<string * SimulationProtocol>()
+    let meterProtocols = ResizeArray<string * MeterProtocol>()
+    let meterPoints = HashSet<string * string>()
     let protocolPoints = Dictionary<string * string,string * ProtocolPoint>()
     let monitors = Dictionary<string, MonitorSession>()
     let points = Dictionary<string * string, MenuPoint>()
     let extensions = ResizeArray<string * MenuExtension>()
     let compatible version minimum maximum = version >= minimum && version <= maximum
+    // Device workers can start while the desktop is changing the plugin list.
+    let mutable availableMeters : MeterProtocol[] = [||]
+    let refreshMeters () =
+        let snapshot =
+            [| for _,p in meterProtocols do
+                   let key = p.PageId,p.PointId
+                   if meterPoints.Contains key && compatible (snd protocolPoints[key]).Version p.MinVersion p.MaxVersion then yield p |]
+        Threading.Volatile.Write(&availableMeters,snapshot)
     let mismatch title page point minimum maximum actual =
         let required = if minimum = maximum then string minimum else $"{minimum}–{maximum}"
         $"{title} · {page}/{point}：要求版本 {required}，实际版本 {actual}"
@@ -62,6 +72,12 @@ type Host() =
     ]
 
     member _.Mismatches owner = [
+        for id,p in meterProtocols do
+            let key = p.PageId,p.PointId
+            if id=owner && meterPoints.Contains key then
+                let actual = (snd protocolPoints[key]).Version
+                if not (compatible actual p.MinVersion p.MaxVersion) then
+                    yield mismatch p.Title p.PageId p.PointId p.MinVersion p.MaxVersion actual
         for id, p in protocols do
             match protocolPoints.TryGetValue((p.PageId,p.PointId)) with
             | true, (_,point) when id=owner && not (compatible point.Version p.MinVersion p.MaxVersion) ->
@@ -91,7 +107,10 @@ type Host() =
                         yield { Id = p.PointId; Kind = "menu"; Version = p.Version; Content = "MenuExtension"; Context = "Selection() 返回当前选中项字符串" }
                 for _,p in protocolPoints.Values do
                     if p.PageId = page.Id then
-                        yield { Id=p.PointId; Kind="simulationProtocol"; Version=p.Version; Content="SimulationProtocol"; Context="ProtocolSettings · DeviceChannel · DeviceInput · ProtocolInstance" }
+                        if meterPoints.Contains((p.PageId,p.PointId)) then
+                            yield { Id=p.PointId; Kind="meterProtocol"; Version=p.Version; Content="MeterProtocol"; Context="MeterContext · MeterFrame" }
+                        else
+                            yield { Id=p.PointId; Kind="simulationProtocol"; Version=p.Version; Content="SimulationProtocol"; Context="ProtocolSettings · DeviceChannel · DeviceInput · ProtocolInstance" }
                 for p in tabPoints.Values do
                     if p.PageId = page.Id then
                         yield { Id = p.PointId; Kind = "dllTab"; Version = p.Version; Content = "DllTab"; Context = "OpenFile(path) 接收 DLL 路径，Close() 结束文件会话" }
@@ -119,7 +138,13 @@ type Host() =
             let tabs = ResizeArray<DllTab>()
             let tabDeclarations = Dictionary<string * string, DllTabPoint>()
             let offered = ResizeArray<SimulationProtocol>()
+            let meters = ResizeArray<MeterProtocol>()
+            let meterKeys = HashSet<string * string>()
             let providers = ResizeArray<ProtocolPoint>()
+            let publish (point:ProtocolPoint) =
+                if protocolPoints.ContainsKey((point.PageId,point.PointId)) || providers.Exists(fun p -> p.PageId=point.PageId && p.PointId=point.PointId) then
+                    invalidOp $"模拟协议扩展点重复：{point.PointId}"
+                providers.Add point
             let mutable monitor = None
             let resources = Stack<IDisposable>()
             let release () =
@@ -150,11 +175,18 @@ type Host() =
                         member _.MenuAction action = actions.Add action
                         member _.Monitor session = monitor <- Some session
                         member _.Own resource = resources.Push resource
-                    interface IProtocolRegistry with
+                    interface IMeterProtocolRegistry with
                         member _.Publish point =
-                            if protocolPoints.ContainsKey((point.PageId,point.PointId)) || providers.Exists(fun p -> p.PageId=point.PageId && p.PointId=point.PointId) then
-                                invalidOp $"模拟协议扩展点重复：{point.PointId}"
-                            providers.Add point
+                            publish point
+                            meterKeys.Add((point.PageId,point.PointId)) |> ignore
+                        member _.Register p =
+                            if String.IsNullOrWhiteSpace p.Id || meterProtocols.Exists(fun (_,other) -> other.Id=p.Id) || meters.Exists(fun other -> other.Id=p.Id) then
+                                invalidOp $"电表协议标识无效或重复：{p.Id}"
+                            meters.Add p
+                        member _.Available(page,point) =
+                            Threading.Volatile.Read(&availableMeters) |> Array.filter (fun p -> p.PageId=page && p.PointId=point)
+                    interface IProtocolRegistry with
+                        member _.Publish point = publish point
                         member _.Register p =
                             if String.IsNullOrWhiteSpace p.Id || protocols.Exists(fun (_,other) -> other.Id=p.Id) || offered.Exists(fun other -> other.Id=p.Id) then
                                 invalidOp $"模拟协议标识无效或重复：{p.Id}"
@@ -163,6 +195,7 @@ type Host() =
                             protocols |> Seq.tryPick (fun (owner,p) -> if p.Id=protocolId then Some owner else None)
                         member _.Available(page,point) =
                             match protocolPoints.TryGetValue((page,point)) with
+                            | _ when meterPoints.Contains((page,point)) -> [||]
                             | false,_ -> [||]
                             | true,(_,target) ->
                                 [| for _,p in protocols do
@@ -190,11 +223,17 @@ type Host() =
                 for tab in tabs do dllTabs.Add(id, tab)
                 for KeyValue(key, point) in tabDeclarations do tabPoints.Add(key, point)
                 for p in providers do protocolPoints.Add((p.PageId,p.PointId),(id,p))
+                meterPoints.UnionWith meterKeys
+                for p in meters do meterProtocols.Add(id,p)
+                refreshMeters()
                 for p in offered do protocols.Add(id,p)
                 monitor |> Option.iter (fun session -> monitors.Add(id, session))
                 resources.Push { new IDisposable with
                                     member _.Dispose() =
                                         protocols.RemoveAll(fun (owner,_) -> owner=id) |> ignore
+                                        meterProtocols.RemoveAll(fun (owner,_) -> owner=id) |> ignore
+                                        meterPoints.ExceptWith meterKeys
+                                        refreshMeters()
                                         for p in providers do protocolPoints.Remove((p.PageId,p.PointId)) |> ignore
                                         monitors.Remove id |> ignore
                                         dllTabs.RemoveAll(fun (owner, _) -> owner = id) |> ignore
@@ -208,6 +247,7 @@ type Host() =
                 relations[id] <-
                     [for page in additions -> page.Id],
                     [for p in offered -> p.PageId,p.Title + "（模拟协议）"
+                     for p in meters -> p.PageId,p.Title + "（电表协议）"
                      for tab in tabs -> tab.PageId, tab.Title + "（页签）"
                      for action in actions -> action.PageId, action.Title + "（菜单）"]
                 failures.Remove id |> ignore
@@ -215,7 +255,7 @@ type Host() =
                 failures[id] <- e.GetBaseException().Message
                 release()
                 reraise()
-            if offered.Count > 0 then
+            if offered.Count > 0 || meters.Count > 0 then
                 for _,point in protocolPoints.Values do point.Changed()
             if tabs.Count > 0 then tabsChanged.Trigger()
 
@@ -227,6 +267,10 @@ type Host() =
     member private _.DeviceScopes id = [
         for provider,point in protocolPoints.Values do
             if provider=id then yield point,None
+            elif meterPoints.Contains((point.PageId,point.PointId)) then
+                for owner,p in meterProtocols do
+                    if owner=id && p.PageId=point.PageId && p.PointId=point.PointId && compatible point.Version p.MinVersion p.MaxVersion then
+                        yield point,Some p.Id
             else
                 for owner,p in protocols do
                     if owner=id && p.PageId=point.PageId && p.PointId=point.PointId then
@@ -234,7 +278,7 @@ type Host() =
     ]
 
     member this.AffectedDevices id =
-        [| for point,scope in this.DeviceScopes id do yield! point.Affected scope |]
+        [| for point,scope in this.DeviceScopes id do yield! point.Affected scope |] |> Array.distinct
 
     member this.StopDevices id = task {
         for point,scope in this.DeviceScopes id do
@@ -249,7 +293,9 @@ type Host() =
         match active.TryGetValue id with
         | true, handle ->
             let removed = protocols.RemoveAll(fun (owner,_) -> owner=id)
-            if removed>0 then
+            let removedMeters = meterProtocols.RemoveAll(fun (owner,_) -> owner=id)
+            if removedMeters>0 then refreshMeters()
+            if removed>0 || removedMeters>0 then
                 for _,point in protocolPoints.Values do point.Changed()
             let hadTabs = dllTabs.Exists(fun (owner, _) -> owner = id)
             Task.Run(fun () -> handle.DisposeAsync().AsTask()).GetAwaiter().GetResult()

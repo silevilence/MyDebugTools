@@ -250,7 +250,7 @@ let ``混合定义按区独立，批量修改原子性和监控跟随`` () =
     Assert.Equal<int>(raw,bank.Read(3,1,4))
 
 [<Fact>]
-let ``两个内置协议独立启停，旧设备所有者迁移，停用不影响另一个协议`` () = task {
+let ``内置协议独立启停，旧设备所有者迁移，停用不影响其他协议`` () = task {
     use host = new MyDebugTools.Host.Host()
     let file = path()
     let writeLegacy () =
@@ -284,7 +284,7 @@ let ``两个内置协议独立启停，旧设备所有者迁移，停用不影�
     do! host.StopDevices "devices.echo"
     host.Disable "devices.echo"
     Assert.True modbus.Running
-    Assert.Single(page.Protocols) |> ignore
+    Assert.Equal<string>([|ElectricMeter.id;ModbusProtocol.definition.Id|],page.Protocols |> Array.map _.Id |> Array.sort)
     do! host.StopDevices "devices"
 }
 

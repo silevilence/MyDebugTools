@@ -1,0 +1,206 @@
+namespace MyDebugTools.Devices.Meter
+
+open System
+open System.Collections.Generic
+open System.Text.Json
+open Avalonia
+open Avalonia.Threading
+open MyDebugTools.Contracts
+
+[<CLIMutable>]
+type MeterOptions = {
+    Address:string
+    LittleEndian:bool
+    AllowFE:bool
+    RequirePassword:bool
+    Password:string
+    Enabled:string[]
+}
+
+[<CLIMutable>]
+type ValueTable = { Version:int; Rows:Reading[] }
+
+[<CLIMutable>]
+type MeterFile = { Version:int; Options:MeterOptions; Rows:Reading[]; Watch:string; Field:int; Seconds:int }
+
+module MeterConfig =
+    let defaults =
+        {Address="000000000001";LittleEndian=true;AllowFE=true;RequirePassword=false
+         Password="00000000";Enabled=[|"dlt645.2007"|]}
+
+    let validate (o:MeterOptions) =
+        if isNull(box o) then invalidOp "文件中缺少电表设置。"
+        if String.IsNullOrEmpty o.Address || o.Address.Length>12 || not (Seq.forall Char.IsAsciiDigit o.Address) then
+            invalidOp "请输入 1 至 12 位数字作为表号。"
+        if o.Address="999999999999" then invalidOp "999999999999 是广播地址，请换一个表号。"
+        if isNull o.Password || o.Password.Length<>8 || not (Seq.forall Char.IsAsciiHexDigit o.Password) then
+            invalidOp "请输入 8 位十六进制数，前 2 位是权限，后 6 位是密码。例如 02000000。"
+        if isNull o.Enabled || o.Enabled.Length=0 || Array.exists String.IsNullOrWhiteSpace o.Enabled then
+            invalidOp "请至少选择一种通信协议。"
+        {o with Address=o.Address.PadLeft(12,'0');Password=o.Password.ToUpperInvariant();Enabled=Array.distinct o.Enabled}
+
+    let rows (items:Reading[]) =
+        if isNull items then invalidOp "文件中没有标识表。"
+        let map = Dictionary<string,Reading>()
+        for i in 0..items.Length-1 do
+            try
+                let r = Values.normalize items[i]
+                if not (map.TryAdd(r.Id,r)) then invalidOp $"标识 {r.Id} 重复了，请只保留一项。"
+            with :? InvalidOperationException as e -> invalidOp $"请检查标识表第 {i+1} 项。{e.Message}"
+        map
+
+    let load (json:string) =
+        if json="" then {Version=1;Options=defaults;Rows=[||];Watch="";Field=0;Seconds=60}
+        else
+            let file =
+                try JsonSerializer.Deserialize<MeterFile> json
+                with :? JsonException -> invalidOp "无法读取电表设置，请检查设置文件的 JSON 格式。"
+            if isNull(box file) || file.Version<>1 then invalidOp "目前只支持版本 1 的电表设置。"
+            if not (List.contains file.Seconds [30;60;300]) then invalidOp "曲线时长只能设为 30、60 或 300 秒。"
+            {file with Options=validate file.Options}
+
+    let parseTable (json:string) =
+        let table =
+            try JsonSerializer.Deserialize<ValueTable> json
+            with :? JsonException as e ->
+                let location = if e.LineNumber.HasValue then $"第 {e.LineNumber.Value+1L} 行的" else ""
+                invalidOp $"请检查文件{location} JSON 格式，或选择用“导出标识表”保存的文件。"
+        if isNull(box table) || table.Version<>1 then invalidOp "请选择版本 1 的标识表文件。"
+        rows table.Rows
+
+type Meter(settings:ProtocolSettings) =
+    let gate = obj()
+    let initial = MeterConfig.load (settings.Read())
+    let mutable rows = MeterConfig.rows initial.Rows
+    let mutable options = initial.Options
+    let mutable watch,field,seconds = initial.Watch,initial.Field,initial.Seconds
+    let mutable revision = 0L
+    let mutable error = ""
+    let mutable pending = false
+    let history = Queue<int64*string*Reading option>()
+    let mutable since = Environment.TickCount64
+    let validateWatch () =
+        if isNull watch || not (rows.ContainsKey watch) then watch <- ""
+        if watch="" || field<0 || field>=rows[watch].Types.Length then field <- 0
+    do validateWatch()
+    let save () =
+        if pending then
+            pending <- false
+            try
+                let file = {Version=1;Options=options;Rows=Seq.toArray rows.Values;Watch=watch;Field=field;Seconds=seconds}
+                settings.Save(JsonSerializer.Serialize file)
+                error <- ""
+            with e -> error <- "无法保存电表设置和标识表。" + e.Message
+    let changed () =
+        let queued = pending
+        pending <- true
+        if isNull Application.Current || Dispatcher.UIThread.CheckAccess() then save()
+        elif not queued then Dispatcher.UIThread.Post(fun () -> lock gate save)
+    let find id =
+        match rows.TryGetValue id with
+        | true,r -> Some r
+        | _ -> None
+    let put (r:Reading) =
+        let old = find r.Id
+        if old<>Some r then
+            let now = Environment.TickCount64
+            history.Enqueue(now,r.Id,old)
+            while history.Count>8192 || (let t,_,_ = history.Peek() in t<now-300000L) do
+                let t,_,_ = history.Dequeue()
+                since <- t
+            rows[r.Id] <- r
+            validateWatch()
+            revision <- revision+1L
+            changed()
+    let write little id (bytes:byte[]) =
+        lock gate (fun () ->
+            try
+                let key = Values.identifier id
+                if isNull bytes || bytes.Length<1 || bytes.Length>188 then invalidOp "每个标识可写入 1 至 188 字节。"
+                let row =
+                    match find key |> Option.orElseWith (fun () -> Values.standard key) with
+                    | Some r -> r
+                    | None -> {Id=key;Name=key;Types=[| $"Hex{bytes.Length}" |];Values=[||]}
+                let values = Values.decode little row.Types bytes
+                put {row with Values=values}
+                Ok ()
+            with e -> Error e.Message)
+
+    member _.Context =
+        lock gate (fun () ->
+            let little = options.LittleEndian
+            {Address=options.Address;LittleEndian=little;AllowFE=options.AllowFE
+             WritePassword=if options.RequirePassword then Some options.Password else None
+             ReadValue=fun id -> lock gate (fun () -> find (Values.identifier id) |> Option.map (Values.encode little))
+             WriteValue=write little})
+    member _.Running = settings.Running()
+    member _.Flush() = lock gate save
+    member _.Error = lock gate (fun () -> error)
+    member _.Revision = lock gate (fun () -> revision)
+    member _.Options = lock gate (fun () -> options)
+    member _.Configure value =
+        lock gate (fun () ->
+            if settings.Running() then invalidOp "请先关闭设备再修改电表设置"
+            options <- MeterConfig.validate value
+            changed())
+    member _.Rows = lock gate (fun () -> rows.Values |> Seq.sortBy _.Id |> Seq.toArray)
+    member _.Find id = lock gate (fun () -> find id)
+    member _.Set row = lock gate (fun () -> put (Values.normalize row))
+    member _.Remove id =
+        lock gate (fun () ->
+            if rows.Remove id then
+                validateWatch()
+                revision <- revision+1L
+                changed())
+    member _.Export() =
+        lock gate (fun () ->
+            JsonSerializer.Serialize({Version=1;Rows=Seq.toArray rows.Values},JsonSerializerOptions(WriteIndented=true,Encoder=Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping)))
+    member _.Import json =
+        let replacement = MeterConfig.parseTable json
+        lock gate (fun () ->
+            rows <- replacement
+            validateWatch()
+            history.Clear()
+            since <- Environment.TickCount64
+            revision <- revision+1L
+            changed())
+    member _.Watch(id,index) =
+        lock gate (fun () ->
+            if not (rows.ContainsKey id) || index<0 || index>=rows[id].Types.Length then invalidOp "找不到这个字段，请重新选择要查看的曲线。"
+            watch <- id
+            field <- index
+            changed())
+    member _.Seconds
+        with get() = lock gate (fun () -> seconds)
+        and set value =
+            if not (List.contains value [30;60;300]) then invalidOp "请选择 30 秒、1 分钟或 5 分钟。"
+            lock gate (fun () -> seconds <- value;changed())
+    member _.Trace() =
+        lock gate (fun () ->
+            find watch |> Option.map (fun row ->
+                let points = ResizeArray<int64*float>()
+                match Values.numeric row field with
+                | None -> ()
+                | Some current ->
+                    let now = Environment.TickCount64
+                    let mutable start = max since (now-int64 seconds*1000L)
+                    let mutable value = current
+                    points.Add(now,value)
+                    let changes = history.ToArray()
+                    let mutable i = changes.Length-1
+                    while i>=0 do
+                        let time,key,before = changes[i]
+                        if time<start then i <- -1
+                        elif key=watch then
+                            match before with
+                            | Some r when r.Types=row.Types ->
+                                let previous = (Values.numeric r field).Value
+                                if previous<>value then points.Add(time,value)
+                                value <- previous
+                            | _ ->
+                                start <- time
+                                i <- -1
+                        i <- i-1
+                    points.Add(start,value)
+                    points.Reverse()
+                row,field,points.ToArray()))

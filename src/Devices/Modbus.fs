@@ -138,9 +138,3 @@ module ModbusProtocol =
         Id="devices.modbus"; Title="Modbus"; PageId="devices"; PointId="protocol"
         MinVersion=1; MaxVersion=1; Create=create
     }
-
-module Builtins =
-    let protocols = [|Echo.definition;ModbusProtocol.definition|]
-    let plugin (protocol:SimulationProtocol) =
-        { new IDesktopPlugin with
-            member _.Activate reg = (reg :?> IProtocolRegistry).Register protocol }

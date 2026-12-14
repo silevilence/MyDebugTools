@@ -2,6 +2,8 @@
   <ItemGroup>
     <Compile Include="Tests.fs" />
     <Compile Include="Modbus.fs" />
+    <Compile Include="Meter.fs" />
+    <ProjectReference Include="../../samples/MeterReader/MeterReader.fsproj" />
     <ProjectReference Include="../../src/Host/Host.fsproj" />
     <ProjectReference Include="../../samples/Temperature/Temperature.fsproj" />
     <ProjectReference Include="../../src/Devices/Devices.fsproj" />

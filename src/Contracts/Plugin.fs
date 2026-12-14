@@ -154,3 +154,35 @@ type IProtocolRegistry =
     abstract Register: SimulationProtocol -> unit
     abstract Available: string * string -> SimulationProtocol array
     abstract Owner: string -> string option
+
+/// A probe must not mutate the meter. Only the selected complete frame is executed.
+[<RequireQualifiedAccess>]
+type MeterFrame =
+    | Unrecognized
+    | Incomplete
+    | Complete of length:int * respond:(unit -> byte[] option)
+
+type MeterContext = {
+    Address: string
+    LittleEndian: bool
+    AllowFE: bool
+    WritePassword: string option
+    ReadValue: string -> byte[] option
+    WriteValue: string -> byte[] -> Result<unit,string>
+}
+
+type MeterProtocol = {
+    Id: string
+    Title: string
+    PageId: string
+    PointId: string
+    MinVersion: int
+    MaxVersion: int
+    Probe: MeterContext -> ReadOnlyMemory<byte> -> MeterFrame
+}
+
+/// Subprotocols share one device and one meter image.
+type IMeterProtocolRegistry =
+    abstract Publish: ProtocolPoint -> unit
+    abstract Register: MeterProtocol -> unit
+    abstract Available: string * string -> MeterProtocol array

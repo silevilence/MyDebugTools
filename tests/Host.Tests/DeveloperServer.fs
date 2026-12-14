@@ -108,7 +108,7 @@ let ``local client reads versioned documentation after restart and checks author
         File.WriteAllText(project,(blocks "xml")[0])
         let manifests = blocks "json"
         let sources = blocks "fsharp"
-        for i in [0;1] do
+        for i,id in Array.indexed [|"example.echo";"example.temperature";"example.meter.reader"|] do
             File.WriteAllText(Path.Combine(folder.FullName,"plugin.json"),manifests[i])
             File.WriteAllText(Path.Combine(folder.FullName,"Plugin.fs"),sources[i])
             let command = Diagnostics.ProcessStartInfo("dotnet",WorkingDirectory=folder.FullName,UseShellExecute=false,
@@ -122,7 +122,7 @@ let ``local client reads versioned documentation after restart and checks author
             let catalog = LocalPlugins(exampleHost,Path.Combine(folder.FullName,$"plugins-{i}.json"))
             let outputDir = Path.Combine(folder.FullName,"bin","Release","net10.0")
             catalog.AddDirectory outputDir
-            exampleHost.Enable(if i=0 then "example.echo" else "example.temperature")
+            exampleHost.Enable id
         use file = JsonDocument.Parse config
         let entry = file.RootElement.GetProperty("mcpServers").GetProperty("MyDebugTools")
         let url = entry.GetProperty("url").GetString()

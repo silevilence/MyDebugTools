@@ -30,12 +30,15 @@ module DeveloperTools =
             use reader = new StreamReader(input)
             reader.ReadToEnd()
         let contracts = typeof<MyDebugTools.Contracts.IDesktopPlugin>.Assembly.Location
-        let devices = (resource "DeviceDevelopment.md").Replace("{{contracts}}",Security.SecurityElement.Escape contracts)
+        let devices =
+            (resource "DeviceDevelopment.md")
+                .Replace("{{contracts}}",Security.SecurityElement.Escape contracts)
+                .Replace("{{temperature}}",resource "Temperature.fs")
+                .Replace("{{meterReader}}",resource "MeterReader.fs")
         String.concat "\n\n" [
             $"宿主版本 {version}"
             resource "PluginDevelopment.md"
             devices
-            "```fsharp\n" + resource "Temperature.fs" + "\n```"
             "## 当前宿主公开契约"
             "```fsharp\n" + resource "Plugin.fs" + "\n```"
         ]

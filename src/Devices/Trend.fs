@@ -7,7 +7,7 @@ open Avalonia.Controls
 open Avalonia.Media
 open MyDebugTools.Contracts
 
-/// A register holds its last value until a write. Interpolating samples would invent readings.
+/// A reading holds its last value until a write. Interpolation would invent readings.
 type Trend() =
     let host = Border(MinHeight=96.,CornerRadius=CornerRadius(6.),Background=SolidColorBrush(Color.Parse "#122431"))
     let ink = SolidColorBrush(Color.Parse "#54DEBF")
@@ -16,26 +16,28 @@ type Trend() =
     let trace = Pen(ink,2.)
     let mutable points : (int64*float) array = [||]
     let mutable span = 60000L
-    let mutable target = { Area=3; Address=0; Format=0; Order=0 }
+    let mutable target : Target option = None
     let render (ctx:DrawingContext) =
+        let bit = target |> Option.exists (fun t -> t.Area<=2)
+        let format = target |> Option.map _.Format |> Option.defaultValue 5
         let right = host.Bounds.Width-14.
-        let left = if target.Area<=2 || target.Format<3 then 55. elif target.Format=5 then 108. else 82.
+        let left = if bit || format<3 then 55. elif format=5 then 108. else 82.
         let top,bottom = 15.,host.Bounds.Height-29.
         if points.Length>=2 && right>left+40. then
             let finite = points |> Array.filter (snd >> Double.IsFinite)
             let low,high =
                 if Array.isEmpty finite then 0.,1.
                 else finite |> Array.minBy snd |> snd, finite |> Array.maxBy snd |> snd
-            let fractional = target.Area>2 && target.Format=5
+            let fractional = not bit && format=5
             let lo,hi =
-                if target.Area<=2 then 0.,1.
+                if bit then 0.,1.
                 elif low<>high then low,high
                 elif fractional then
                     let pad = if low=0. then 1. else abs low*0.05
                     low-pad,high+pad
                 else
                     let minValue,maxValue =
-                        match target.Format with
+                        match format with
                         | 1 -> -32768.,32767.
                         | 4 -> -2147483648.,2147483647.
                         | 3 | 6 -> 0.,4294967295.
@@ -53,9 +55,10 @@ type Trend() =
             for n in ticksY |> List.distinct do
                 line grid left (y n) right (y n)
                 let text =
-                    if fractional && (not (Single.IsFinite (float32 n)) || (n<>0. && float32 n=0.0f)) then
+                    if target.IsNone then n.ToString("G9",CultureInfo.InvariantCulture)
+                    elif fractional && (not (Single.IsFinite (float32 n)) || (n<>0. && float32 n=0.0f)) then
                         n.ToString("G6",CultureInfo.InvariantCulture)
-                    else RegisterValue.display target n
+                    else RegisterValue.display target.Value n
                 label text (left-7.) (y n) 1.
             let ticks = if right-left<300. then 2 else 4
             for tick in 0..ticks do
@@ -78,7 +81,7 @@ type Trend() =
     let surface = new DrawingSurface(render)
     do host.Child <- surface
     member _.Control = host
-    member _.Plot(seconds,samples:(int64*float) array,watch) =
+    member _.Plot(seconds,samples:(int64*float) array,?watch:Target) =
         // Grow the axis as history accumulates so a fresh session is readable immediately.
         let elapsed = fst (Array.last samples) - fst samples[0]
         let window = [4000L;8000L;20000L;40000L;60000L;120000L;240000L;300000L]

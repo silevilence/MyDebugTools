@@ -20,6 +20,11 @@ function Check-Devices {
     try {
         $guide = Result (Send-Tool 'read_documentation' @{})
         if (!$guide.Contains('Temperature.Plugin')) { throw 'Missing protocol docs' }
+        if ($MeterOnly) {
+            . "$PSScriptRoot/DesktopMeter.ps1"
+            Check-Meter
+            return
+        }
         $devices = @(@{Name='测试温度计';Id='thermometer';Mode='UDP';UdpPort=[string]$endpoint.Port;Protocol='example.temperature.celsius'})
         [IO.File]::WriteAllText("$profilePath/devices.json",(ConvertTo-Json -InputObject $devices))
         Invoke-Control '启用 工作台'

@@ -8,10 +8,17 @@
     <Compile Include="RegisterValue.fs" />
     <Compile Include="Registers.fs" />
     <Compile Include="Trend.fs" />
+    <Compile Include="MeterValues.fs" />
+    <Compile Include="Meter.fs" />
+    <Compile Include="Dlt645.fs" />
+    <Compile Include="Ui.fs" />
+    <Compile Include="MeterPanel.fs" />
+    <Compile Include="MeterProtocol.fs" />
     <Compile Include="RegisterSheet.fs" />
     <Compile Include="RegisterGrid.fs" />
     <Compile Include="RegisterPanel.fs" />
     <Compile Include="Modbus.fs" />
+    <Compile Include="Builtins.fs" />
     <Compile Include="Devices.fs" />
     <Compile Include="Page.fs" />
   </ItemGroup>

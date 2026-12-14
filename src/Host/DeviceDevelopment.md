@@ -66,3 +66,26 @@ type Plugin() =
 ```json
 {"Id":"example.temperature","Title":"温度模拟示例","Assembly":"External.dll","EntryType":"Temperature.Plugin","Version":"1.0"}
 ```
+
+```fsharp
+{{temperature}}
+```
+
+### 为同一只模拟电表增加通信协议
+
+启用“模拟设备”和“模拟电表”。在 devices 页面选择“模拟电表”，打开“电表设置”勾选需要同时使用的协议。扩展点为 devices/meterProtocol，版本 1，接收 MeterProtocol。开发者沿用上面的 External.fsproj，替换 plugin.json 和 Plugin.fs。
+
+- 在普通插件的 Activate 中通过 IMeterProtocolRegistry 注册。Id 在所有电表协议间唯一，重载时保持稳定。版本不兼容时在插件管理中查看要求和实际版本。每台设备分别记住勾选项。
+- Probe 接收本次设备的 MeterContext 和从当前帧头开始的非空字节。不能识别则返回 Unrecognized，前缀符合但字节不足返回 Incomplete。识别完整帧返回 Complete，带上本帧字节数和处理函数。按注册顺序只执行首个确认完整帧的函数，返回 Some 字节数组原路回复，返回 None 消耗该帧但不回复。多个协议可能检查同一段输入，写入等操作只能放在处理函数中。
+- TCP 按连接保存不足 64 KiB 的半帧，串口与 UDP 在本次接收内处理。断线清理缓存。同一协议会处理不同电表和并发连接，不在插件静态变量保存表值，也不要保留输入和上下文。
+- ReadValue 和 WriteValue 按 8 位十六进制标识读写共享值，其他协议可以把自己的地址映射到该标识。字节已按各字段配置排列，不含 645 的 33H 偏移。读取缺项返回 None。写入返回 Ok 或 Error，类型和长度校验通过才会更新。协议自己决定如何验证地址和写入权限。WritePassword 为启用校验时模拟用的权限与密码，不要填入真实凭据。
+
+先在面板添加 00000000，填 12.34，保持小端。加载下方示例并同时勾选 DL/T 645-2007 和“总电能查询示例”。从同一端口发送单字节 3F 应收到 34 12 00 00。用 645 写入后再发 3F 可以核对更新后的值。
+
+```json
+{"Id":"example.meter.reader","Title":"外部电表读数示例","Assembly":"External.dll","EntryType":"MeterReader.Plugin","Version":"1.0"}
+```
+
+```fsharp
+{{meterReader}}
+```

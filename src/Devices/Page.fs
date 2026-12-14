@@ -13,49 +13,6 @@ open Avalonia.Threading
 open Avalonia.Platform.Storage
 open MyDebugTools.Contracts
 
-module Ui =
-    let title text =
-        TextBlock.create [TextBlock.text text; TextBlock.fontSize 18.; TextBlock.fontWeight FontWeight.SemiBold]
-        |> VirtualDom.create
-    let button text action =
-        let b = Button(Content=text)
-        b.Click.Add(fun _ -> action())
-        b
-    let stack (xs: Control list) =
-        let panel = StackPanel(Spacing=8.)
-        for x in xs do panel.Children.Add x
-        panel
-    let row (xs: Control list) =
-        let panel = WrapPanel()
-        for x in xs do
-            x.Margin <- Thickness(0.,0.,10.,6.)
-            panel.Children.Add x
-        panel
-    let field label value changed =
-        let edit = TextBox(Text=value, Width=148.)
-        AutomationProperties.SetName(edit,label)
-        edit.TextChanged.Add(fun _ -> changed (string edit.Text))
-        stack [TextBlock(Text=label); edit]
-    let dock (top: Control) (content: Control) =
-        let panel = DockPanel()
-        DockPanel.SetDock(top,Dock.Top)
-        panel.Children.Add top
-        panel.Children.Add content
-        panel
-
-    let saveFile (owner: Control) name content report = task {
-        try
-            let! file = (TopLevel.GetTopLevel owner).StorageProvider.SaveFilePickerAsync(FilePickerSaveOptions(SuggestedFileName=name))
-            if not (isNull file) then
-                use! stream = file.OpenWriteAsync()
-                stream.SetLength 0L
-                use writer = new StreamWriter(stream)
-                writer.Write(content():string)
-                writer.Flush()
-                report ("已导出 " + file.Name)
-        with e -> report e.Message
-    }
-
 open Ui
 
 type LogView(d:Device,report,toggleLogs) =
@@ -493,6 +450,21 @@ module DeviceWorkspace =
             Affected=fun protocol -> affected protocol |> Array.map (fun d -> d.Name+" · "+d.Summary)
             StopDevices=fun protocol -> task {
                 for d in affected protocol do do! d.Close()
+            }
+        }
+        let affectedMeters protocol =
+            // Closing the whole page is already handled by the simulation protocol point.
+            match protocol with
+            | None -> [||]
+            | Some id ->
+                affected (Some ElectricMeter.id) |> Array.filter (fun d ->
+                    let saved = Meter.MeterConfig.load (d.Get ("Settings:"+ElectricMeter.id))
+                    Array.contains id saved.Options.Enabled)
+        (reg :?> IMeterProtocolRegistry).Publish {
+            PageId="devices";PointId="meterProtocol";Version=1;Changed=ignore
+            Affected=fun protocol -> affectedMeters protocol |> Array.map (fun d -> d.Name+" · "+d.Summary)
+            StopDevices=fun protocol -> task {
+                for d in affectedMeters protocol do do! d.Close()
             }
         }
         reg.Page {Id="devices";Title="模拟设备";Create=fun () -> page.Value.Root}
