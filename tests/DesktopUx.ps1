@@ -38,6 +38,55 @@ function Initialize-UxCapture {
         try { $bitmap.Save((Join-Path $evidence "$name.png"),[Drawing.Imaging.ImageFormat]::Png) } finally { $bitmap.Dispose() }
     }
 }
+function Check-TargetDll {
+    $value = [Windows.Automation.ValuePattern]::Pattern
+    foreach ($arch in 'x86','x64') {
+        $file = (Resolve-Path "$DllFixtures/$arch/fixture.dll").Path
+        (Wait-Element '目标 DLL 路径' $edit).GetCurrentPattern($value).SetValue($file)
+        Invoke-Control '选择目标 DLL'
+        [void](Wait-Element "当前目标 · fixture.dll · 目标 $($arch.ToUpper()) · 宿主 X64" $label)
+        Invoke-Control '在 DLL 工作台打开'
+        $opened = (Wait-Element 'DLL 文件路径' $edit).GetCurrentPattern($value).Current.Value
+        if ($opened -ne $file) {throw 'DLL context was not transferred'}
+        Open-Targets
+    }
+}
+
+function Check-WorkspaceControls {
+    $expand = [Windows.Automation.ExpandCollapsePattern]::Pattern
+    $tab = [Windows.Automation.ControlType]::TabItem
+    function Toggle-Home {
+        $view = Wait-Element '视图' $menuItem
+        $view.GetCurrentPattern($expand).Expand()
+        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $menuItem)
+        $items = $view.FindAll(4, $condition)
+        $names = @($items | ForEach-Object { $_.Current.Name })
+        if (($names -join ',') -ne '首页,插件管理') { throw "Unexpected View entries: $names" }
+        $items[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+    Open-Targets
+    if (Find-Element '调试目标' $menuItem) { throw 'Unexpected standalone target page' }
+    (Wait-Element '进程 ID' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue([string]$appProcess.Id)
+    Invoke-Control '选择目标进程'
+    [void](Wait-Element "当前目标 · MyDebugTools · PID $($appProcess.Id) · 目标 X64 · 宿主 X64" $label)
+    Open-Manager
+    (Wait-Element '布局' $menuItem).GetCurrentPattern($expand).Expand()
+    Invoke-Control '向右停靠' $menuItem
+    $rootLeft = (Wait-Element 'Root dock' ([Windows.Automation.ControlType]::Pane)).Current.BoundingRectangle.Left
+    if ((Wait-Element '插件管理' $tab).Current.BoundingRectangle.Left -lt $rootLeft + 100) { throw 'Expected a split' }
+    Toggle-Home
+    for ($i=0; $i -lt 30; $i++) {
+        if (!(Find-Element '首页' $tab) -and (Wait-Element '插件管理' $tab).Current.BoundingRectangle.Left -lt $rootLeft + 20) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($i -eq 30) { throw 'Empty left pane remained after closing its last page' }
+    Toggle-Home
+    [void](Wait-Element '首页' $tab)
+    [void](Wait-Element "当前目标 · MyDebugTools · PID $($appProcess.Id) · 目标 X64 · 宿主 X64" $label)
+    Check-TargetDll
+    'PASS home PID, x86/x64 DLL handoff, view toggles, split collapse and reopen'
+}
+
 function Check-DesktopUx {
     $value = [Windows.Automation.ValuePattern]::Pattern
     $toggle = [Windows.Automation.TogglePattern]::Pattern
@@ -49,7 +98,7 @@ function Check-DesktopUx {
     Resize-TestWindow 580 400
     [void](Wait-Element '启用并打开依赖' $button)
     Snapshot 'home-narrow'
-    Invoke-Control '调试目标' $menuItem
+    Open-Targets
     Invoke-Control '选择目标进程'
     [void](Wait-Element '请输入大于 0 的进程 ID。' $label)
     (Wait-Element '诊断详情' $button).GetCurrentPattern($toggle).Toggle()
@@ -73,16 +122,7 @@ function Check-DesktopUx {
     Snapshot 'target-error'
     'PASS target correction, clipboard equality, failure fallback and recovery'
     Resize-TestWindow 860 580
-    foreach ($arch in 'x86','x64') {
-        $file = (Resolve-Path "$DllFixtures/$arch/fixture.dll").Path
-        (Wait-Element '目标 DLL 路径' $edit).GetCurrentPattern($value).SetValue($file)
-        Invoke-Control '选择目标 DLL'
-        [void](Wait-Element "当前目标 · fixture.dll · 目标 $($arch.ToUpper()) · 宿主 X64" $label)
-        Invoke-Control '在 DLL 工作台打开'
-        $opened = (Wait-Element 'DLL 文件路径' $edit).GetCurrentPattern($value).Current.Value
-        if ($opened -ne $file) {throw 'DLL context was not transferred'}
-        Invoke-Control '调试目标' $menuItem
-    }
+    Check-TargetDll
     Open-Manager
     Snapshot 'plugin-table'
     (Wait-Element '查找插件' $edit).GetCurrentPattern($value).SetValue('sample.workbench')
@@ -106,13 +146,13 @@ function Check-DesktopUx {
     }
     if (!$reference) { throw 'Filtered extension does not show its provider and page' }
     $reference.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-    [void](Wait-Element '共 12 个插件' $label)
+    [void](Wait-Element '共 11 个插件' $label)
     Invoke-Control '首页' $menuItem
     Invoke-Control '启用并打开请求'
     (Wait-Element 'URL' $edit).GetCurrentPattern($value).SetValue('http://localhost/draft')
     Invoke-Control 'HTTP 响应' $menuItem
     function Layout-Command($title) {
-        (Wait-Element '视图' $menuItem).GetCurrentPattern($expand).Expand()
+        (Wait-Element '布局' $menuItem).GetCurrentPattern($expand).Expand()
         Invoke-Control $title $menuItem
     }
     foreach ($side in '向左停靠','向上停靠','向下停靠') {
@@ -149,7 +189,7 @@ function Check-DesktopUx {
 
 function Check-FloatingUx {
     function Layout-Command($title) {
-        (Wait-Element '视图' $menuItem).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Wait-Element '布局' $menuItem).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         Invoke-Control $title $menuItem
     }
     # Move the supplied external F# page to a real floating window and replace its files twice.
@@ -162,7 +202,7 @@ function Check-FloatingUx {
     (Wait-Element 'URL' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($draft)
     Invoke-Control 'HTTP 响应' $menuItem
     Layout-Command '向右停靠'
-    Invoke-Control '调试目标' $menuItem
+    Invoke-Control '首页' $menuItem
     Layout-Command '隐藏'
     $tab = [Windows.Automation.ControlType]::TabItem
     $development = Join-Path $work.FullName 'floating-sample'
@@ -209,7 +249,7 @@ function Check-FloatingUx {
     Start-Desktop
     $returned = Floating-Content '第三方 A v1'
     $restoredBoundary = (Wait-Element 'HTTP 响应' $tab).Current.BoundingRectangle.Left - (Wait-Element 'Root dock' ([Windows.Automation.ControlType]::Pane)).Current.BoundingRectangle.Left
-    if ([Math]::Abs($restoredBoundary-$boundary) -gt 6 -or (Find-Element '调试目标' $tab)) { throw 'Split proportion or hidden state changed on restart' }
+    if ([Math]::Abs($restoredBoundary-$boundary) -gt 6 -or (Find-Element '首页' $tab)) { throw 'Split proportion or hidden state changed on restart' }
     if ($returned.Current.BoundingRectangle.Right -le 0 -or $returned.Current.BoundingRectangle.Bottom -le 0) {throw 'Floating window outside the display'}
     $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
     if (!$appProcess.WaitForExit(5000)) {throw 'Restored layout did not close'}
@@ -240,7 +280,7 @@ function Check-Appearance {
     Resize-TestWindow 580 400
     [void](Wait-Element '启用并打开监控' $button)
     Snapshot 'narrow'
-    Invoke-Control '调试目标' $menuItem
+    Open-Targets
     $inputBox = Wait-Element '进程 ID' $edit
     [void][MyDebugTools.Tests.UxWindow]::SetForegroundWindow($appProcess.MainWindowHandle)
     $inputBox.SetFocus()

@@ -111,10 +111,10 @@ function Check-ApiMonitor {
         Invoke-Control 'API 监控' $menuItem
         [void](Wait-CaptureText 'capture-status' '3 次调用')
         if ((Wait-CaptureText 'call-detail' '返回：102') -ne $saved) { throw 'New arrivals changed the selected call' }
-        (Wait-Element '视图' $menuItem).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Wait-Element '布局' $menuItem).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         Invoke-Control '恢复默认布局' $menuItem
         [void](Wait-CaptureText 'capture-status' '采集中.*3 次调用')
-        (Wait-Element '视图' $menuItem).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Wait-Element '布局' $menuItem).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         Invoke-Control '隐藏' $menuItem
         $running = $window.FindAll(4,[Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like "查看采集 · *$($target.Id)*" -and $_.Current.ControlType -eq $button } | Select-Object -First 1
         if (!$running) { throw 'Missing running session shortcut while hidden' }

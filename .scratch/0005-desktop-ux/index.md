@@ -62,3 +62,5 @@ Status: ready-for-agent
 
 - [x] 2026-12-02 [全工作区界面复审与优化](issues/21-workspace-polish.md)
 - [x] 2026-12-02 [宿主启动优化、插件详情与图标](issues/22-startup-and-plugin-details.md)。首次启动的输入法停顿已定位，仍可复现。
+
+- [x] 2026-12-14 [目录选择、空分栏与窗口开关](issues/23-workspace-controls.md) 已完成。首页保留目标选择，视图与布局菜单分开。

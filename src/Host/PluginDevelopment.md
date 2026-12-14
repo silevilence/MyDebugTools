@@ -26,4 +26,6 @@ type Tools() =
             }
 ```
 
-在本机客户端调用 install_temporary，传入 {"directory":"C:\\Dev\\ThirdPartyTools\\bin\\Debug\\net10.0"}。在桌面核对插件 ID 和目录后确认加载。覆盖编译后用同一目录再次调用并确认。调用 uninstall_temporary，传入 {"id":"thirdparty.tools"}，即可恢复正式配置并保留开发目录。
+在本机客户端调用 install_temporary，传入 {"directory":"C:\\Dev\\ThirdPartyTools\\bin\\Debug\\net10.0"}。在桌面核对插件 ID 和目录后确认加载。覆盖编译后用同一目录再次调用并确认。
+
+验证完成后，除非用户希望继续试用，请调用 uninstall_temporary，传入 {"id":"thirdparty.tools"}，并确认卸载结果。用户也可以在插件管理中点击“卸载临时版”。卸载会保留开发目录，恢复原正式版的启用状态。此前没有正式版时，可以立即安装同 ID 的正式版。

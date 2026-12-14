@@ -31,6 +31,7 @@ type Workspace(window: Window, defaultEnabled: string array) =
     let documents = Dictionary<string, Document>()
     let file = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "MyDebugTools", "layout.json")
     let focused = Event<string>()
+    let closed = Event<string>()
     let positions = Dictionary<string, PanelPosition>()
     let recent = ResizeArray<string>()
     let template (page: Control) =
@@ -52,6 +53,28 @@ type Workspace(window: Window, defaultEnabled: string array) =
         match doc.Owner with
         | :? IDock as parent -> parent.VisibleDockables <> null && parent.VisibleDockables.Contains(doc)
         | _ -> false
+    let rec visit (node: IDockable) = seq {
+        yield node
+        match node with
+        | :? IDock as group when group.VisibleDockables <> null ->
+            for child in group.VisibleDockables do yield! visit child
+        | _ -> ()
+    }
+    let mainGroups layout = visit layout |> Seq.choose (function :? DocumentDock as group -> Some group | _ -> None)
+    // Keep one destination for new tabs, but never reserve an empty split for it.
+    // Floating windows have their own roots and must not become the main destination.
+    let collapseEmptyGroups () =
+        let groups = mainGroups root |> Seq.toArray
+        if center.VisibleDockables.Count = 0 then
+            match groups |> Array.tryFind (fun group -> group.VisibleDockables.Count > 0) with
+            | Some next ->
+                center.IsCollapsable <- true
+                center <- next
+                center.IsCollapsable <- false
+            | None -> ()
+        for group in groups do
+            if group <> center && group.VisibleDockables.Count = 0 then
+                factory.CollapseDock group
     let remember (layout: IRootDock) (doc: Document) =
         let group = doc.Owner :?> IDock
         let floating = factory.FindRoot(doc, Func<IRootDock, bool>(fun _ -> true))
@@ -86,6 +109,12 @@ type Workspace(window: Window, defaultEnabled: string array) =
         factory.InitLayout(root)
         view.Factory <- factory
         view.Layout <- root
+        factory.DockableDocked.Add(fun _ -> collapseEmptyGroups())
+        factory.DockableClosed.Add(fun e ->
+            collapseEmptyGroups()
+            match e.Dockable with
+            | :? Document as doc -> closed.Trigger doc.Id
+            | _ -> ())
         let mutable tabPointer: IPointer option = None
         view.AddHandler(InputElement.PointerPressedEvent, (fun _ (e: PointerPressedEventArgs) ->
             match e.Source with
@@ -146,7 +175,7 @@ type Workspace(window: Window, defaultEnabled: string array) =
             let item : IDockable =
                 match s.Kind with
                 | "root" -> RootDock(IsCollapsable = false)
-                | "tabs" -> DocumentDock(IsCollapsable = (s.Id <> "workspace.documents"))
+                | "tabs" -> DocumentDock()
                 | "vertical" | "horizontal" ->
                     ProportionalDock(Orientation = (if s.Kind = "vertical" then Orientation.Vertical else Orientation.Horizontal))
                 | "divider" -> ProportionalDockSplitter()
@@ -166,15 +195,10 @@ type Workspace(window: Window, defaultEnabled: string array) =
         let floats = saved.Windows |> Array.map (fun w ->
             Dock.Model.Avalonia.Core.DockWindow(X = w.X, Y = w.Y, Width = w.Width, Height = w.Height, Layout = (rebuild w.Root :?> IRootDock)) :> IDockWindow)
         restored.Windows <- factory.CreateList<IDockWindow>(floats)
-        let rec visit (node: IDockable) = seq {
-            yield node
-            match node with
-            | :? IDock as group when group.VisibleDockables <> null ->
-                for child in group.VisibleDockables do yield! visit child
-            | _ -> ()
-        }
         let items = Seq.append (visit restored) (floats |> Seq.collect (fun w -> visit w.Layout)) |> Seq.toArray
-        let main = items |> Array.find (fun d -> d.Id = "workspace.documents") :?> DocumentDock
+        let groups = mainGroups restored |> Seq.toArray
+        let main = groups |> Array.tryFind (fun d -> d.Id = "workspace.documents") |> Option.defaultWith (fun () -> Array.head groups)
+        main.IsCollapsable <- false
         if not (isNull saved.Positions) then
             for KeyValue(id, pos) in saved.Positions do positions[id] <- pos
         // Apply each new default once, preserving explicit opt-outs on subsequent launches.
@@ -194,6 +218,7 @@ type Workspace(window: Window, defaultEnabled: string array) =
             | _ -> ()
         root <- restored
         center <- main
+        collapseEmptyGroups()
         view.Layout <- root
         if root.Windows <> null then
             for w in root.Windows do
@@ -216,6 +241,10 @@ type Workspace(window: Window, defaultEnabled: string array) =
         view.Layout <- null
     member _.Control = view
     member _.Focused = focused.Publish
+    member _.Closed = closed.Publish
+    member this.LastOpen =
+        recent |> Seq.rev |> Seq.tryFind this.IsOpen
+        |> Option.orElseWith (fun () -> documents.Keys |> Seq.tryFind this.IsOpen)
     member _.IsOpen(id) =
         match documents.TryGetValue id with true, doc -> isOpen doc | _ -> false
     member this.Show(id, title, control: Control) =
@@ -293,5 +322,6 @@ type Workspace(window: Window, defaultEnabled: string array) =
                 remember root doc
             doc.Content <- null
             if isOpen doc then factory.RemoveDockable(doc, true)
+            collapseEmptyGroups()
             documents.Remove id |> ignore
         | _ -> ()

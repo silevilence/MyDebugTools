@@ -47,7 +47,7 @@ function Check-DockPointer {
     Invoke-Control 'Web API' $menuItem
     if ((Wait-Element 'URL' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne $draft) { throw 'Tab drag lost draft' }
     Invoke-Control 'HTTP 响应' $menuItem
-    (Wait-Element '视图' $menuItem).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Wait-Element '布局' $menuItem).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Invoke-Control '向右停靠' $menuItem
     $right = At 'HTTP 响应'
     $left = At 'Web API'

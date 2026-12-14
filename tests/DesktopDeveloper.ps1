@@ -1,4 +1,4 @@
-function Check-DeveloperMcp([switch]$Devices) {
+function Check-DeveloperMcp([switch]$Devices, [switch]$Handoff) {
     foreach ($dll in 'Microsoft.Extensions.DependencyInjection.Abstractions','Microsoft.Extensions.Logging.Abstractions','Microsoft.Extensions.AI.Abstractions','ModelContextProtocol.Core') {
         [void][Reflection.Assembly]::LoadFrom((Resolve-Path "$Publish/$dll.dll").Path)
     }
@@ -76,6 +76,58 @@ function Check-DeveloperMcp([switch]$Devices) {
     if ($Devices) {
         . "$PSScriptRoot/DesktopDevices.ps1"
         Check-Devices
+        return
+    }
+    if ($Handoff) {
+        # Use only this test instance's settings. Leave the user's clipboard alone.
+        [void](Wait-Element '本机 MCP 服务运行中' $label)
+        $settings = Get-Content -Raw (Join-Path $work.FullName 'MyDebugTools/developer.json') | ConvertFrom-Json
+        $config = @{mcpServers=@{MyDebugTools=@{url="http://127.0.0.1:$($settings.Port)/mcp/";headers=@{Authorization="Bearer $($settings.Token)"}}}} | ConvertTo-Json -Depth 5
+        $client = Connect-Client $config
+        try {
+            $thirdPartyDir = Get-SampleBuild 2
+            $formal = Get-SampleBuild 1
+            [void](Install)
+            $toggle = (Wait-Element '插件开发模式' $checkbox).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+            $toggle.Toggle()
+            [void](Wait-Element '本机 MCP 服务已关闭' $label)
+            Invoke-Control '卸载临时版 第三方工具'
+            [void](Wait-Element 'thirdparty.tools · 临时版已卸载' $label)
+            if (!(Test-Path -LiteralPath "$thirdPartyDir/plugin.json")) { throw 'Development directory was removed' }
+            (Wait-Element '本地插件编译目录' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('   ')
+            Invoke-Control '添加目录'
+            Complete-NativeFileDialog '' -Cancel
+            [void](Wait-Element 'thirdparty.tools · 临时版已卸载' $label)
+            Invoke-Control '添加目录'
+            Complete-NativeFileDialog (Join-Path $formal 'plugin.json')
+            [void](Wait-Element '停用 第三方工具' $button)
+            Invoke-Control '第三方 A' $menuItem
+            [void](Wait-Element '第三方 A v1' $label)
+            'PASS desktop temporary uninstall with MCP off, plugin.json picker and same-ID formal activation'
+            Open-Manager
+            (Wait-Element '插件开发模式' $checkbox).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+            [void](Wait-Element '本机 MCP 服务运行中' $label)
+            Invoke-Control '启用 工作台'
+            [void](Wait-Element '工作台 · 已启用' $label)
+            Open-Workbench
+            Set-Text '保留这份草稿'
+            Open-Manager
+            [void](Install)
+            Check-ActionAndDraft 2
+            Open-Manager
+            Invoke-Control '卸载临时版 第三方工具'
+            [void](Wait-Element 'thirdparty.tools · 临时版已卸载' $label)
+            Check-State active
+            Check-ActionAndDraft 1
+            Open-Manager
+            Invoke-Control '停用 第三方工具'
+            [void](Wait-Element '启用 第三方工具' $button)
+            [void](Install)
+            Invoke-Control '卸载临时版 第三方工具'
+            [void](Wait-Element '启用 第三方工具' $button)
+            Check-State disabled
+            'PASS restored enabled and disabled formal versions, single action and independent draft'
+        } finally { $client.DisposeAsync().AsTask().GetAwaiter().GetResult() }
         return
     }
     Invoke-Control '复制 MCP 连接配置'

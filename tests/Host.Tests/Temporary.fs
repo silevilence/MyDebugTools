@@ -88,6 +88,9 @@ let ``temporary installs restore pure disabled and enabled sources through the s
             if state = "enabled" then host.Enable id
             let! failed, detail = install()
             Assert.False(failed, detail)
+            let conflict = Assert.Throws<InvalidOperationException>(fun () -> catalog.AddDirectory dev)
+            Assert.Contains("卸载临时版", conflict.Message)
+            Assert.Contains(id, conflict.Message)
             Assert.Equal<string list>(["A v2 · 请求 A"], Reload.results host)
             let! _, json = invoke client "list_plugins" []
             use rows = JsonDocument.Parse json

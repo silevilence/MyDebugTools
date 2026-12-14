@@ -1,7 +1,7 @@
 # Run from the repository root with PowerShell 7 after publishing src/Desktop.
 [CmdletBinding()]
 param([string]$Publish = 'artifacts/publish', [string]$DllFixtures = 'tests/DllDebugger.Tests/bin/Release/net10.0',
-      [string]$EchoPortFile = 'C:/Evidence/echo-port', [switch]$ModbusOnly, [switch]$DeviceRestartOnly, [switch]$DevicesOnly, [switch]$DeveloperOnly, [switch]$NavigationOnly, [switch]$PointerOnly, [switch]$PackagesOnly, [switch]$ReportsOnly, [switch]$AppearanceOnly, [switch]$FloatingOnly, [switch]$UxOnly, [switch]$DllOnly, [switch]$MonitorOnly, [string]$PreviousMonitorPlugin, [switch]$DependenciesOnly, [switch]$WebApiOnly)
+      [string]$EchoPortFile = 'C:/Evidence/echo-port', [switch]$ModbusOnly, [switch]$DeviceRestartOnly, [switch]$DevicesOnly, [switch]$DeveloperOnly, [switch]$HandoffOnly, [switch]$NavigationOnly, [switch]$PointerOnly, [switch]$PackagesOnly, [switch]$ReportsOnly, [switch]$AppearanceOnly, [switch]$FloatingOnly, [switch]$UxOnly, [switch]$DllOnly, [switch]$MonitorOnly, [string]$PreviousMonitorPlugin, [switch]$DependenciesOnly, [switch]$WebApiOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -133,6 +133,13 @@ function Check-Action($name, $expected) {
     if (!$action) { throw "Missing action $name" }
     $action.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     [void](Wait-Element $expected $label)
+}
+
+function Open-Targets {
+    Invoke-Control '首页' $menuItem
+    $toggle = (Wait-Element '选择 DLL 或进程' $button).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($toggle.Current.ToggleState -eq 'Off') { $toggle.Toggle() }
+    [void](Wait-Element '进程 ID' $edit)
 }
 
 function Open-Manager {
@@ -290,7 +297,7 @@ try {
         Copy-Item -LiteralPath $PreviousMonitorPlugin -Destination $liveMonitor
         $exe = Join-Path $desktopCopy 'MyDebugTools.exe'
     }
-    if (!$ModbusOnly -and !$DeviceRestartOnly -and !$DevicesOnly -and !$DeveloperOnly -and !$NavigationOnly -and !$PointerOnly -and !$PackagesOnly -and !$ReportsOnly -and !$AppearanceOnly -and !$FloatingOnly -and !$UxOnly -and !$DllOnly -and !$MonitorOnly -and !$DependenciesOnly -and !$WebApiOnly) {
+    if (!$ModbusOnly -and !$DeviceRestartOnly -and !$DevicesOnly -and !$DeveloperOnly -and !$HandoffOnly -and !$NavigationOnly -and !$PointerOnly -and !$PackagesOnly -and !$ReportsOnly -and !$AppearanceOnly -and !$FloatingOnly -and !$UxOnly -and !$DllOnly -and !$MonitorOnly -and !$DependenciesOnly -and !$WebApiOnly) {
         Build-Sample ThirdPartyTools $thirdPartyDir '-p:SampleRevision=1'
         Build-Sample Workbench $providerDir '-p:SummaryVersion=1'
     }
@@ -298,6 +305,13 @@ try {
     if ($ModbusOnly) { . "$PSScriptRoot/DesktopModbus.ps1"; Check-Modbus; return }
     if ($DeviceRestartOnly) { . "$PSScriptRoot/DesktopDevices.ps1"; Check-DeviceRestart; return }
     if ($DevicesOnly) { . "$PSScriptRoot/DesktopDeveloper.ps1"; Check-DeveloperMcp -Devices; return }
+    if ($HandoffOnly) {
+        . "$PSScriptRoot/DesktopUx.ps1"
+        Check-WorkspaceControls
+        . "$PSScriptRoot/DesktopDeveloper.ps1"
+        Check-DeveloperMcp -Handoff
+        return
+    }
     if ($DeveloperOnly) { . "$PSScriptRoot/DesktopDeveloper.ps1"; Check-DeveloperMcp; return }
     if ($NavigationOnly) {
         Open-Manager
@@ -391,7 +405,7 @@ try {
     Invoke-Control '检查卸载'
     [void](Wait-Element '已回收 2 个旧版本。仍待回收：无' $label)
     'PASS version mismatch, compatible action, restoration and unload diagnostics'
-    Invoke-Control '调试目标' $menuItem
+    Open-Targets
     (Wait-Element '进程 ID' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue([string]$appProcess.Id)
     Invoke-Control '选择目标进程'
     [void](Wait-Element "当前目标 · MyDebugTools · PID $($appProcess.Id) · 目标 X64 · 宿主 X64" $label)

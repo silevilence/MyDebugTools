@@ -25,7 +25,7 @@ function Check-ToolReports {
     Open-Manager
     Add-Directory (Join-Path $work.FullName 'MY-PRIVATE-FOLDER/absent')
     Report '插件管理' '关联开发目录' 'plugin.json'
-    Invoke-Control '调试目标' $menuItem
+    Open-Targets
     Fill '目标 DLL 路径' (Join-Path $work.FullName 'MY-PRIVATE-FOLDER/absent.dll')
     Invoke-Control '选择目标 DLL'
     Report '调试目标' '选择文件' 'absent.dll'

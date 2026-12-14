@@ -205,7 +205,7 @@ type LocalPlugins(host: Host, settingsFile: string) =
 
     let release image = image |> Option.iter (fun (s: Snapshot) -> s.Release())
     let rejectTemporary id =
-        if temporary.ContainsKey id then invalidOp $"请先卸载临时插件 {id}"
+        if temporary.ContainsKey id then invalidOp $"请先在插件管理中找到 {id}，点击“卸载临时版”。"
 
     let savedPaths () =
         if File.Exists settingsFile then JsonSerializer.Deserialize<string array>(File.ReadAllText settingsFile)
@@ -501,8 +501,9 @@ type LocalPlugins(host: Host, settingsFile: string) =
 
     member _.AddDirectory(path) =
         let folder = DirectoryInfo(path).FullName
-        if locations.ContainsValue folder then invalidOp "此目录已添加"
         let info = manifest folder
+        rejectTemporary info.Id
+        if locations.ContainsValue folder then invalidOp "此目录已添加"
         if host.Plugins |> List.exists (fun plugin -> plugin.Id = info.Id) then invalidOp $"插件标识重复：{info.Id}"
         Directory.CreateDirectory(Path.GetDirectoryName settingsFile) |> ignore
         use settingsLock = File.Open(settingsFile + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None)

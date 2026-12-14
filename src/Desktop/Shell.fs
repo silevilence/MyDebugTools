@@ -48,7 +48,7 @@ type private ShellMenuItem(title: string) =
 let private button (label: string) (run: unit -> unit) =
     Button.create [ Button.content label; Button.onClick (fun _ -> run()) ]
 
-let private targets (window: Window) (host: Host) openTask () =
+let private targets (window: Window) (host: Host) openTask =
     let active = TextBlock(Text = "当前目标 · 尚未选择", TextWrapping = Media.TextWrapping.Wrap)
     let feedback = TextBlock(TextWrapping = Media.TextWrapping.Wrap)
     let diagnostics = DiagnosticPanel()
@@ -91,7 +91,6 @@ let private targets (window: Window) (host: Host) openTask () =
         | Some (ProcessId _) -> openTask ["api.monitor"] "api.monitor" "" None
         | None -> ())
     let panel = StackPanel(Spacing = 8.)
-    panel.Children.Add(WorkspaceUi.title "调试目标")
     let fileSection = StackPanel(Spacing = 8.)
     fileSection.Children.Add(WorkspaceUi.section "DLL 文件路径")
     let browse = button "浏览 DLL…" (fun () ->
@@ -122,14 +121,14 @@ let private targets (window: Window) (host: Host) openTask () =
         if e.Key = Input.Key.Enter then selectProcess(); e.Handled <- true)
     panel.Children.Add feedback
     panel.Children.Add diagnostics.Control
-    ScrollViewer(Content = panel) :> Control
+    panel
 
 type MainWindow() as window =
     inherit Window(Title = "MyDebugTools", Width = 860., Height = 580., MinWidth = 580., MinHeight = 400.)
     let host = new Host()
     let catalog = LocalPlugins(host, Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "MyDebugTools", "plugins.json"))
     let inspection = Inspection(host, catalog, fun read -> Avalonia.Threading.Dispatcher.UIThread.Invoke(Func<string>(read)))
-    let folderInput = TextBox(PlaceholderText = "本地插件编译目录")
+    let folderInput = TextBox(PlaceholderText = "输入编译目录，或留空选择 plugin.json 并启用")
     let cache = Dictionary<string, Control>()
     let menu = Menu()
     let actionsMenu = Menu()
@@ -144,6 +143,7 @@ type MainWindow() as window =
     let workspace = Workspace(window, protocols |> Array.map _.Id)
     let pageArea = workspace.Control
     let views = ShellMenuItem("视图")
+    let layoutMenu = ShellMenuItem("布局")
     let toolMenu = ShellMenuItem("工具")
     let manager = StackPanel(Spacing = 8.)
     let feedback = TextBlock(TextWrapping = Media.TextWrapping.Wrap)
@@ -157,6 +157,7 @@ type MainWindow() as window =
     let mutable current = "core.home"
     let dllRequests = Event<string * string option>()
     let home = StackPanel(Spacing = 12.)
+    let targetPicker = Expander(Header = "选择 DLL 或进程", HorizontalAlignment = HorizontalAlignment.Stretch)
     let mutable homeFirstAction: Button option = None
     let homeMessage = TextBlock(TextWrapping = Media.TextWrapping.Wrap)
     let mutable opening = false
@@ -324,17 +325,49 @@ type MainWindow() as window =
                 if closeAfterChange then window.Close()
         } |> ignore
 
-    and addDirectory path =
+    and addDirectory path enable =
         try
             catalog.AddDirectory path
-            filter.Text <- host.Plugins |> List.find (fun p -> catalog.Directory p.Id = Some(Path.GetFullPath path)) |> _.Title
+            let plugin = host.Plugins |> List.find (fun p -> catalog.Directory p.Id = Some(Path.GetFullPath path))
+            filter.Text <- plugin.Title
             managerDiagnostic.Clear()
             folderInput.Text <- ""
             feedback.Text <- ""
+            if enable then change plugin.Id false else refresh()
         with e ->
             feedback.Text <- $"无法关联目录。请检查路径和 plugin.json。{e.Message}"
             managerDiagnostic.Show("插件管理", "关联开发目录", string path, e.Message)
-        refresh()
+
+    and chooseManifest () =
+        task {
+            try
+                let manifest = FilePickerFileType("插件清单 (plugin.json)", Patterns = [| "plugin.json" |])
+                let! files = window.StorageProvider.OpenFilePickerAsync(
+                    FilePickerOpenOptions(Title = "选择 plugin.json 并启用插件", FileTypeFilter = [| manifest |]))
+                if files.Count > 0 then
+                    let path = files[0].TryGetLocalPath()
+                    if not (String.Equals(Path.GetFileName path, "plugin.json", StringComparison.OrdinalIgnoreCase)) then
+                        invalidOp "请选择本地编译目录中的 plugin.json。"
+                    addDirectory (Path.GetDirectoryName path) true
+            with e ->
+                feedback.Text <- $"无法选择插件清单。{e.Message}"
+                managerDiagnostic.Show("插件管理", "选择插件清单", "plugin.json", e.Message)
+        } |> ignore
+
+    and uninstallTemporary id =
+        task {
+            try
+                let! message = temporary.Uninstall(id, Threading.CancellationToken.None)
+                feedback.Text <- message
+                managerDiagnostic.Clear()
+                if not (catalog.IsTemporary id) then
+                    notices.Remove id |> ignore
+                    renderRows()
+            with e ->
+                feedback.Text <- $"卸载临时版失败 · {e.Message}"
+                managerDiagnostic.Show("插件管理", "卸载临时版", id, e.Message)
+                refresh()
+        } |> ignore
 
     and refresh () =
         let destination = current
@@ -357,16 +390,20 @@ type MainWindow() as window =
         views.Items.Clear()
         for page in pages do
             let item = ShellMenuItem(page.Title, ToggleType = MenuItemToggleType.CheckBox, IsChecked = workspace.IsOpen page.Id)
-            navigationHandlers.Add(item.Click.Subscribe(fun _ -> navigate page.Id))
+            navigationHandlers.Add(item.Click.Subscribe(fun _ ->
+                if workspace.IsOpen page.Id then workspace.Move(page.Id, "隐藏")
+                else navigate page.Id))
             views.Items.Add item |> ignore
+        menu.Items.Add views |> ignore
+        layoutMenu.Items.Clear()
         for title, action in ["向左停靠","Left"; "向右停靠","Right"; "向上停靠","Top"; "向下停靠","Bottom"; "合并标签","合并标签"; "浮动","浮动"; "隐藏","隐藏"] do
             let item = ShellMenuItem(title)
             navigationHandlers.Add(item.Click.Subscribe(fun _ -> workspace.Move(current, action)))
-            views.Items.Add item |> ignore
+            layoutMenu.Items.Add item |> ignore
         let reset = ShellMenuItem("恢复默认布局")
         navigationHandlers.Add(reset.Click.Subscribe(fun _ -> workspace.Reset()))
-        views.Items.Add reset |> ignore
-        menu.Items.Add views |> ignore
+        layoutMenu.Items.Add reset |> ignore
+        menu.Items.Add layoutMenu |> ignore
         home.Children.Clear()
         homeFirstAction <- None
         home.Children.Add(WorkspaceUi.title "开始调试")
@@ -419,12 +456,14 @@ type MainWindow() as window =
             if (e.NewSize.Width >= 740.) <> (cards.ColumnDefinitions.Count = 4) then arrange e.NewSize.Width)
         home.Children.Add cards
         home.Children.Add homeMessage
+        home.Children.Add targetPicker
         home.Children.Add versionBar
         if manager.Children.Count > 0 then buildManager()
         for page in pages do
             if not (cache.ContainsKey page.Id) && workspace.NeedsMount page.Id then navigate page.Id
         current <- destination
-        navigate (if pages |> List.exists (fun p -> p.Id = current) then current else "core.manager")
+        if current = "" then updateNavigation ""
+        else navigate (if pages |> List.exists (fun p -> p.Id = current) then current else "core.manager")
 
     and buildManager () =
         manager.Children.Clear()
@@ -456,7 +495,7 @@ type MainWindow() as window =
         addButton tools "关联开发目录…" (fun () ->
             task {
                 let! folders = window.StorageProvider.OpenFolderPickerAsync(FolderPickerOpenOptions(Title = "选择插件编译目录"))
-                if folders.Count > 0 then addDirectory (folders[0].TryGetLocalPath())
+                if folders.Count > 0 then addDirectory (folders[0].TryGetLocalPath()) false
             } |> ignore)
         addButton tools "加载插件包…" (fun () ->
             task {
@@ -516,7 +555,9 @@ type MainWindow() as window =
         manager.Children.Add rows
         manager.Children.Add(TextBlock(Text = "本地插件编译目录"))
         manager.Children.Add folderInput
-        addButton manager "添加目录" (fun () -> addDirectory folderInput.Text)
+        addButton manager "添加目录" (fun () ->
+            if String.IsNullOrWhiteSpace folderInput.Text then chooseManifest()
+            else addDirectory (folderInput.Text.Trim()) false)
         manager.Children.Add(Expander(Header = "卸载诊断", Content = checks))
         manager.Children.Add(WorkspaceUi.section "插件开发")
         manager.Children.Add(WorkspaceUi.surface devPanel)
@@ -585,7 +626,10 @@ type MainWindow() as window =
                 identity.Children.Add(TextBlock(Text = $"{state}  ·  {source}", TextWrapping = Media.TextWrapping.Wrap))
                 let commands = WrapPanel()
                 if catalog.IsTemporary plugin.Id then
-                    commands.Children.Add(TextBlock(Text = "通过 MCP 管理临时版"))
+                    let uninstall = Button(Content = "卸载临时版")
+                    AutomationProperties.SetName(uninstall, $"卸载临时版 {plugin.Title}")
+                    uninstall.Click.Add(fun _ -> uninstallTemporary plugin.Id)
+                    commands.Children.Add uninstall
                 elif not plugin.Core then
                     let verb = if enabled then "停用" else "启用"
                     let command caption reload =
@@ -677,12 +721,14 @@ type MainWindow() as window =
             }
         workspace.Focused.Add(fun id ->
             if current <> id && (host.Pages |> List.exists (fun p -> p.Id = id)) then updateNavigation id)
+        workspace.Closed.Add(fun id ->
+            if current = id then updateNavigation (workspace.LastOpen |> Option.defaultValue ""))
         views.SubmenuOpened.Add(fun _ ->
             for page, item in Seq.zip host.Pages (views.Items |> Seq.cast<MenuItem>) do item.IsChecked <- workspace.IsOpen page.Id)
         pageArea.Focusable <- true
-        corePage "打开调试工具并查看宿主更新" { Id = "core.home"; Title = "首页"; Create = fun () -> ScrollViewer(Content = home) }
+        targetPicker.Content <- targets window host openTask
+        corePage "打开调试工具、选择 DLL 或进程并查看宿主更新" { Id = "core.home"; Title = "首页"; Create = fun () -> ScrollViewer(Content = home) }
         corePage "管理已安装插件、本地开发目录和 MCP 连接" { Id = "core.manager"; Title = "插件管理"; Create = fun () -> buildManager(); ScrollViewer(Content = manager) }
-        corePage "选择 DLL 文件或进程作为当前调试目标" { Id = "core.targets"; Title = "调试目标"; Create = targets window host openTask }
         host.Add { Id = "dll.debugger"; Title = "DLL 工作台"; Core = false; Create = fun () -> DllWorkbench.plugin window host dllRequests.Publish }
         host.Add { Id = "sample.workbench"; Title = "工作台"; Core = false; Create = fun () -> Workbench() }
         host.Add { Id = "sample.actions"; Title = "工作台扩展"; Core = false; Create = fun () -> WorkbenchActions() }
@@ -794,6 +840,10 @@ type MainWindow() as window =
                     cache[id] <- slot
                     page.Title, (slot :> Control))
             current <- workspace.Restore(enable, lookup) |> Option.defaultValue current
+            workspace.Forget "core.targets"
+            if current = "core.targets" then
+                current <- "core.home"
+                targetPicker.IsExpanded <- true
         with e -> feedback.Text <- $"布局无法恢复，已使用默认工作区。{e.Message}"
         refresh()
 
