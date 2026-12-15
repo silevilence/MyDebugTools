@@ -151,7 +151,7 @@ let directory mode =
     let entries = discover c run
     Assert.True(d.Sent>10L)
     Assert.Equal(35,entries.Count)
-    for m in Obis.common do
+    for m in Obis.common |> Array.filter (fun m -> m.Class<>8) do
         let item = entries.FindByLN(enum<ObjectType> m.Class,m.Ln)
         Assert.NotNull item
         if m.Class=3 then
@@ -277,3 +277,51 @@ let actions mode =
     check "99"
     run (c.Method(item,3,0y,DataType.Int8)) |> ignore
     check "42"
+
+let timed =
+    let op = {Obis.standard 8 Obis.clock 6 with Minimum=1}
+    let file = {initial with Rows=[|preset MeterClock.date "24022803";preset MeterClock.time "235958"|]}
+    withMethods (writable file Obis.clock) [|op|]
+
+[<Fact>]
+let clockRollover () =
+    let mutable now = 10000L
+    let mutable json = JsonSerializer.Serialize timed
+    let create () = Meter({settings "" with Read=(fun () -> json);Save=(fun s -> json<-s)},fun () -> now)
+    let m = create()
+    m.Configure {m.Options with ClockEpoch=1L}
+    now <- now+3000L
+    let leap = DateTime(2024,2,29,0,0,1)
+    Assert.True((m.Clock=Ok leap))
+    Assert.Equal("04290224",Convert.ToHexString((m.Context.ReadValue MeterClock.date).Value))
+    let restored = create()
+    Assert.True((restored.Clock=Ok leap))
+    Assert.True(Result.isError (restored.Context.WriteValue MeterClock.date (Wire.hex "04300224")))
+    restored.Configure {restored.Options with ClockEpoch=0L}
+    now <- now+60000L
+    Assert.True((restored.Clock=Ok leap))
+
+[<Fact>]
+let shiftTime () =
+    use fleet = new Fleet(path())
+    let d,port = server fleet timed
+    use tcp = connect port
+    let c = clientFor InterfaceType.WRAPPER
+    let run = login tcp c
+    let clock = Objects.GXDLMSClock()
+    let read () = unbox<byte[]> (run (c.Read(clock,2))).Value
+    let start = read()
+    run (clock.ShiftTime(c,5)) |> ignore
+    Assert.Equal<byte>((MeterClock.encode (DateTime(2024,2,29,0,0,3)))[2..],read())
+    run (clock.ShiftTime(c,-5)) |> ignore
+    Assert.Equal<byte>(start,read())
+    let m = Meter(settings (d.Get "Settings:devices.meter"))
+    let set = Cosem.write m 1 8 Obis.clock 2
+    let dt = DateTime(2026,12,31,23,59,58)
+    let bytes = MeterClock.encode dt
+    Assert.Equal(0uy,set bytes)
+    bytes[4] <- 13uy
+    Assert.Equal(12uy,set bytes)
+    Assert.True((m.Clock=Ok dt))
+    Assert.Equal(0uy,Cosem.action m 1 8 Obis.clock 6 (Wire.hex "01100003"))
+    Assert.True((m.Clock=Ok (dt.AddSeconds 3.)))

@@ -35,6 +35,7 @@ module MeterPanel =
         let o = meter.Options
         let address = input "表号" 136. o.Address
         ToolTip.SetTip(address,"输入 1 至 12 位数字，不足 12 位时在左侧补零。")
+        let ticking = CheckBox(Content="自动走时",IsChecked=Nullable(o.ClockEpoch<>0L))
         let methodPanel,methods = IecEditor.methods meter report
         let masterPanel,masters = IecEditor.masters meter report
         let accessPanel,rules = IecEditor.permissions meter report
@@ -90,6 +91,7 @@ module MeterPanel =
                 if not (available() |> Array.exists (fun p -> Array.contains p.Id enabled)) then invalidOp "请至少选择一种可用的通信协议。"
                 let requirePassword = verify.IsChecked.GetValueOrDefault()
                 meter.Configure {
+                    ClockEpoch=(if ticking.IsChecked.GetValueOrDefault() then 1L else 0L)
                     Iec={Methods=methods();Masters=masters();Rules=rules();Mappings=mappings();Address=Config.number "HDLC 服务端地址" 1 268435455 hdlc.Text;Port=Config.number "Wrapper 服务端口" 1 65535 port.Text}
                     Address=address.Text;LittleEndian=order.SelectedIndex=0;AllowFE=fe.IsChecked.GetValueOrDefault()
                     RequirePassword=requirePassword;Enabled=enabled
@@ -104,6 +106,7 @@ module MeterPanel =
         form.Children.Add(row [protocolLabel;protocols])
         form.Children.Add(row [label "HDLC 服务端地址";hdlc;label "Wrapper 服务端口";port;label "示例  LN · 主站 16 · 免密 · 网络端口另设"])
         form.Children.Add(row [label "表号";address;label "数值字节序";order;fe])
+        form.Children.Add(row [ticking;label "日期及周次 YYMMDDWW · 时间 hhmmss · 停表期间继续走时"])
         form.Children.Add masterPanel
         form.Children.Add mappingPanel
         form.Children.Add accessPanel

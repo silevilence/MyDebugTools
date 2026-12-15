@@ -148,7 +148,7 @@ module IecEditor =
 
     let methods (meter:Meter) report =
         let ln = input "方法目标 OBIS" 165.
-        let cls = choice "方法对象类" [|"Register";"Data"|]
+        let cls = choice "方法对象类" [|"Register";"Data";"Clock"|]
         let id = input "方法编号" 73.
         let name = input "方法名称" 120.
         let access = choice "ACTION 权限" levels
@@ -158,7 +158,7 @@ module IecEditor =
         let load item =
             let op = defaultArg item (Obis.standard 3 "" 1)
             ln.Text <- op.Ln
-            cls.SelectedIndex <- if op.Class=3 then 0 else 1
+            cls.SelectedIndex <- if op.Class=3 then 0 elif op.Class=8 then 2 else 1
             id.Text <- string op.Number
             name.Text <- op.Label
             access.SelectedIndex <- op.Minimum
@@ -167,9 +167,10 @@ module IecEditor =
             value.Text <- op.Constant
         let capture () =
             let n = number id 1 127
-            let c = if cls.SelectedIndex=0 then 3 else 1
+            let c = [|3;1;8|][cls.SelectedIndex]
             let op = {Obis.standard c ln.Text n with Minimum=access.SelectedIndex}
-            if c=3 && n=1 then
+            if c=8 then op
+            elif c=3 && n=1 then
                 if name.Text<>"清零" then invalidOp "Register 方法 1 保留为清零。"
                 op
             else
@@ -177,6 +178,6 @@ module IecEditor =
                 {op with Label=name.Text;Source=source;Field=index;Kind=t;Parameter=string kind.SelectedItem;Constant=value.Text}
         editor "方法权限与赋值" meter.Options.Iec.Methods (fun op -> $"{op.Ln} · {op.Number} {op.Label}")
             [row [cls;ln;id;name;label "ACTION";access]
-             label "Register 方法 1 清零。自定义方法需另选编号，填写下方赋值目标和参数。"
+             label "Register 方法 1 清零，Clock 方法 6 移时。自定义方法需另选编号，填写下方赋值目标和参数。"
              fields;row [kind;value]]
             load capture (fun others op -> Obis.validateMethods (Array.append others [|op|])) report

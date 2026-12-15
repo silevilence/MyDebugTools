@@ -12,6 +12,7 @@
     <Compile Include="MeterValues.fs" />
     <Compile Include="Access.fs" />
     <Compile Include="Obis.fs" />
+    <Compile Include="MeterClock.fs" />
     <Compile Include="Meter.fs" />
     <Compile Include="Wire.fs" />
     <Compile Include="Hdlc.fs" />

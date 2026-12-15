@@ -16,6 +16,7 @@ type Operation = {
 }
 
 module Obis =
+    let clock = "0.0.1.0.0.255"
     let serial = "0.0.96.1.0.255"
     let directory = "0.0.40.0.0.255"
     let metadata cls name label =
@@ -25,6 +26,7 @@ module Obis =
             let r = (Values.standard id).Value
             {metadata 3 name r.Name with Source=id;Kind=r.Types[0];Scale=scale;Unit=unit}
         [|
+            metadata 8 clock "电表时钟"
             metadata 15 directory "当前关联"
             metadata 1 serial "表号"
             for group in 1..2 do
@@ -44,7 +46,6 @@ module Obis =
         (name.Split('.') |> Array.forall (fun x -> match Byte.TryParse x with true,b -> string b=x | _ -> false))
     let validate (items:Mapping[]) =
         let names = Collections.Generic.HashSet<string>(common |> Seq.map _.Ln)
-        names.Add "0.0.1.0.0.255" |> ignore
         for m in items do
             if isNull(box m) || not (validLn m.Ln) then invalidOp "OBIS 应为 6 段 0 至 255 的数字。"
             if not (names.Add m.Ln) then invalidOp $"OBIS {m.Ln} 重复或已保留。"
@@ -70,9 +71,11 @@ module Obis =
         let keys = Collections.Generic.HashSet<string*int*int>()
         for op in items do
             if isNull(box op) || not (validLn op.Ln) || op.Minimum<0 || op.Minimum>3 ||
-               not (List.contains op.Class [1;3]) || op.Number<1 || op.Number>127 ||
+               not (List.contains op.Class [1;3;8]) || op.Number<1 || op.Number>127 ||
                not (keys.Add((op.Ln,op.Class,op.Number))) then invalidOp "请检查对象类、OBIS 和方法编号，不能重复。"
-            if op.Class=3 && op.Number=1 then
+            if op.Class=8 then
+                if op.Ln<>clock || op.Number<>6 || op.Source<>"" || op.Parameter<>"" then invalidOp "Clock 仅开放方法 6 移时。"
+            elif op.Class=3 && op.Number=1 then
                 if op.Source<>"" || op.Parameter<>"" then invalidOp "Register 方法 1 仅用于清零。"
             else
                 if op.Ln=serial || op.Ln=directory || String.IsNullOrWhiteSpace op.Label ||

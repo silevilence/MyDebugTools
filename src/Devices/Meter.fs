@@ -13,6 +13,7 @@ type IecSettings = { Port:int; Address:int; Mappings:Mapping[]; Masters:Master[]
 
 [<CLIMutable>]
 type MeterOptions = {
+    ClockEpoch:int64
     Iec:IecSettings
     Address:string
     LittleEndian:bool
@@ -30,7 +31,7 @@ type MeterFile = { Version:int; Options:MeterOptions; Rows:Reading[]; Watch:stri
 
 module MeterConfig =
     let defaults =
-        {Address="000000000001";LittleEndian=true;AllowFE=true;RequirePassword=false
+        {ClockEpoch=0L;Address="000000000001";LittleEndian=true;AllowFE=true;RequirePassword=false
          Iec={Port=1;Address=1;Mappings=[||];Masters=[|Access.guest|];Rules=[||];Methods=[||]};Password="00000000";Enabled=[|"dlt645.2007"|]}
 
     let validate (o:MeterOptions) =
@@ -43,11 +44,8 @@ module MeterConfig =
         if isNull o.Enabled || o.Enabled.Length=0 || Array.exists String.IsNullOrWhiteSpace o.Enabled then
             invalidOp "请至少选择一种通信协议。"
         let iec = if isNull(box o.Iec) then defaults.Iec else o.Iec
-        let iec = if isNull iec.Mappings then {iec with Mappings=[||];Masters=[|Access.guest|];Rules=[||];Methods=[||]} else iec
-        let iec =
-            {iec with Masters=(if isNull iec.Masters then defaults.Iec.Masters else iec.Masters)
-                      Methods=(if isNull iec.Methods then [||] else iec.Methods)
-                      Rules=(if isNull iec.Rules then [||] else iec.Rules)}
+        if isNull iec.Masters || isNull iec.Mappings || isNull iec.Rules || isNull iec.Methods then
+            invalidOp "IEC 设置不完整，请检查主站、映射与权限。"
         Access.validateMasters iec.Masters
         Obis.validateMethods iec.Methods
         Obis.validateRules iec.Rules
@@ -96,7 +94,8 @@ module MeterConfig =
         if isNull(box table) || table.Version<>1 then invalidOp "请选择版本 1 的标识表文件。"
         rows table.Rows
 
-type Meter(settings:ProtocolSettings) =
+type Meter(settings:ProtocolSettings,?now:unit -> int64) =
+    let milliseconds = defaultArg now (fun () -> DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
     let gate = obj()
     let initial = MeterConfig.load (settings.Read())
     let mutable rows = MeterConfig.rows initial.Rows
@@ -125,12 +124,25 @@ type Meter(settings:ProtocolSettings) =
         pending <- true
         if isNull Application.Current || Dispatcher.UIThread.CheckAccess() then save()
         elif not queued then Dispatcher.UIThread.Post(fun () -> lock gate save)
-    let find id =
+    let stored id =
         match rows.TryGetValue id with
         | true,r -> Some r
         | _ -> None
-    let put (r:Reading) =
-        let old = find r.Id
+    let running () = options.ClockEpoch<>0L
+    let clock () =
+        MeterClock.parse stored |> Result.bind (fun dt ->
+            let elapsed = if running() then max 0L ((milliseconds()-options.ClockEpoch)/1000L) else 0L
+            if elapsed>=int64 (DateTime(2100,1,1)-dt).TotalSeconds then Error "电表时钟超出 2000 至 2099 年。"
+            else Ok (dt.AddSeconds(float elapsed)))
+    let find id =
+        match stored id with
+        | Some r when running() && MeterClock.isPart id ->
+            match clock() with
+            | Ok dt -> Some(MeterClock.update dt r)
+            | Error msg -> invalidOp msg
+        | other -> other
+    let update (r:Reading) =
+        let old = stored r.Id
         if old<>Some r then
             let now = Environment.TickCount64
             history.Enqueue(now,r.Id,old)
@@ -140,7 +152,28 @@ type Meter(settings:ProtocolSettings) =
             rows[r.Id] <- r
             validateWatch()
             revision <- revision+1L
+    let calibrate (dt:DateTime) ticking (replacement:Reading option) =
+        if dt.Year<2000 || dt.Year>2099 then invalidOp "日期范围为 2000 至 2099 年。"
+        let part id =
+            match replacement with
+            | Some r when r.Id=id -> MeterClock.update dt r
+            | _ -> MeterClock.update dt rows[id]
+        let d,t = part MeterClock.date,part MeterClock.time
+        update d
+        update t
+        options <- {options with ClockEpoch=if ticking then milliseconds() else 0L}
+        revision <- revision+1L
+        changed()
+    let put (r:Reading) =
+        if running() && MeterClock.isPart r.Id then
+            match MeterClock.parse (fun id -> if id=r.Id then Some r else find id) with
+            | Error msg -> invalidOp msg
+            | Ok dt ->
+                calibrate dt true (Some r)
+        elif stored r.Id<>Some r then
+            update r
             changed()
+    let snapshot () = rows.Keys |> Seq.choose find |> Seq.toArray
     let write little id (bytes:byte[]) =
         lock gate (fun () ->
             try
@@ -162,34 +195,47 @@ type Meter(settings:ProtocolSettings) =
              WritePassword=if options.RequirePassword then Some options.Password else None
              ReadValue=fun id -> lock gate (fun () -> find (Values.identifier id) |> Option.map (Values.encode little))
              WriteValue=write little})
+    member _.Clock = lock gate clock
+    member _.Calibrate dt = lock gate (fun () -> calibrate dt (running()) None)
     member _.Running = settings.Running()
     member _.Flush() = lock gate save
     member _.Diagnostic with get() = lock gate (fun () -> diagnostic) and set value = lock gate (fun () -> diagnostic <- value)
     member _.Error = lock gate (fun () -> error)
-    member _.Revision = lock gate (fun () -> revision)
+    member _.Revision = lock gate (fun () -> revision + (if running() then (milliseconds()-options.ClockEpoch)/1000L else 0L))
     member _.Options = lock gate (fun () -> options)
     member _.Configure value =
         lock gate (fun () ->
             if settings.Running() then invalidOp "请先关闭设备再修改电表设置"
-            options <- MeterConfig.validate value
+            let next = MeterConfig.validate value
+            let ticking = next.ClockEpoch<>0L
+            if ticking<>running() then
+                match clock() with
+                | Error msg -> invalidOp msg
+                | Ok dt -> calibrate dt ticking None
+            options <- {next with ClockEpoch=options.ClockEpoch}
             revision <- revision+1L
             changed())
-    member _.Rows = lock gate (fun () -> rows.Values |> Seq.sortBy _.Id |> Seq.toArray)
+    member _.Rows = lock gate (fun () -> snapshot() |> Seq.sortBy _.Id |> Seq.toArray)
     member _.Find id = lock gate (fun () -> find id)
     member internal _.WithLock f = lock gate f
     member _.Set row = lock gate (fun () -> put (Values.normalize row))
     member _.Remove id =
         lock gate (fun () ->
+            if running() && MeterClock.isPart id then invalidOp "请先关闭自动走时。"
             if rows.Remove id then
                 validateWatch()
                 revision <- revision+1L
                 changed())
     member _.Export() =
         lock gate (fun () ->
-            JsonSerializer.Serialize({Version=1;Rows=Seq.toArray rows.Values},JsonSerializerOptions(WriteIndented=true,Encoder=Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping)))
+            JsonSerializer.Serialize({Version=1;Rows=snapshot()},JsonSerializerOptions(WriteIndented=true,Encoder=Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping)))
     member _.Import json =
         let replacement = MeterConfig.parseTable json
         lock gate (fun () ->
+            if running() then
+                match MeterClock.parse (fun id -> match replacement.TryGetValue id with true,r -> Some r | _ -> None) with
+                | Error message -> invalidOp message
+                | Ok _ -> options <- {options with ClockEpoch=milliseconds()}
             rows <- replacement
             validateWatch()
             history.Clear()

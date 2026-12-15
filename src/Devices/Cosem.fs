@@ -27,7 +27,8 @@ module Cosem =
             if m.Kind="UInt32" then Array.append [|6uy|] (intBytes (int (uint32 raw)))
             else Array.append [|5uy|] (intBytes (int raw))
     let resolve (meter:Meter) (m:Mapping) =
-        if m.Source="" then Ok ""
+        if m.Class=8 then meter.Clock |> Result.map (fun dt -> dt.ToString("yyyy-MM-dd HH:mm:ss"))
+        elif m.Source="" then Ok ""
         else
             match meter.Find m.Source with
             | Some r when m.Field<r.Types.Length && r.Types[m.Field]=m.Kind && (not (common m) || r.Types.Length=1) ->
@@ -44,6 +45,8 @@ module Cosem =
     let describe (meter:Meter) =
         all meter |> Array.choose (fun m ->
             match resolve meter m with
+            | Error msg when m.Class=8 -> Some ("Clock · "+msg)
+            | Ok v when m.Class=8 -> Some $"{m.Ln}   Clock   {v}"
             | Error _ when common m && (meter.Find m.Source).IsNone -> None
             | Error msg -> Some $"{m.Ln}   {m.Label}   {m.Source} / 字段 {m.Field+1}   失效 · {msg}"
             | Ok _ when m.Class=15 -> Some $"{m.Ln}   当前关联 · Association LN"
@@ -65,7 +68,7 @@ module Cosem =
     let canRead (meter:Meter) level (m:Mapping) attr =
         Access.allowed level (Access.rule meter.Options.Iec.Rules m.Ln attr).Read
     let canWrite (meter:Meter) level (m:Mapping) attr =
-        attr=2 && m.Source<>"" && Access.allowed level (Access.rule meter.Options.Iec.Rules m.Ln attr).Write
+        attr=2 && (m.Source<>"" || m.Class=8) && Access.allowed level (Access.rule meter.Options.Iec.Rules m.Ln attr).Write
     let rights meter level m attr =
         (if canRead meter level m attr then 1uy else 0uy) ||| (if canWrite meter level m attr then 2uy else 0uy)
     let methods (meter:Meter) (m:Mapping) =
@@ -73,7 +76,8 @@ module Cosem =
             meter.Options.Iec.Methods |> Array.filter (fun op ->
                 op.Ln=m.Ln && op.Class=m.Class &&
                 (op.Source="" || (meter.Find op.Source |> Option.exists (fun r -> Array.tryItem op.Field r.Types=Some op.Kind))))
-        if m.Class=3 && not (configured |> Array.exists (fun op -> op.Number=1)) then
+        if m.Class=8 && configured.Length=0 then [|Obis.standard 8 m.Ln 6|]
+        elif m.Class=3 && not (configured |> Array.exists (fun op -> op.Number=1)) then
             Array.append [|Obis.standard 3 m.Ln 1|] configured
         else configured
 
@@ -98,6 +102,7 @@ module Cosem =
         | Some m ->
             match attr with
             | 1 -> Ok (logical m)
+            | 2 when cls=8 -> meter.Clock |> Result.map MeterClock.encode |> Result.mapError (fun _ -> 4uy)
             | 2 when cls=15 -> Ok (directory meter level)
             | 2 when name=serial -> Ok (tlv 10uy (Text.Encoding.ASCII.GetBytes meter.Options.Address))
             | 2 ->
@@ -137,6 +142,9 @@ module Cosem =
             match objects meter |> Array.tryFind (fun m -> m.Ln=name && m.Class=cls) with
             | None -> 4uy
             | Some m when not (canWrite meter level m attr) -> 3uy
+            | Some _ when cls=8 ->
+                try meter.Calibrate (MeterClock.decode data);0uy
+                with :? ArgumentException | :? InvalidOperationException -> 12uy
             | Some m -> assign meter m data)
 
     let private custom (meter:Meter) (op:Operation) (param:byte[]) =
@@ -168,7 +176,14 @@ module Cosem =
                 | Some op when not (Access.allowed level op.Minimum) -> 3uy
                 | Some op ->
                     try
-                        if cls=3 && number=1 then
+                        if cls=8 then
+                            match meter.Clock,param with
+                            | Ok dt,[|1uy;16uy;hi;lo|] ->
+                                let delta = int16 (int hi*256+int lo)
+                                meter.Calibrate (dt.AddSeconds(float delta))
+                                0uy
+                            | _ -> 12uy
+                        elif cls=3 && number=1 then
                             if param=[|0uy|] || param=hex "010F00" then assign meter m (encode m "0") else 12uy
                         else custom meter op param
                     with
