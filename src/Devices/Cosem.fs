@@ -143,15 +143,21 @@ module Cosem =
         with
         | :? InvalidOperationException | :? IndexOutOfRangeException | :? OverflowException | :? FormatException -> 12uy
 
+    let writeTarget (meter:Meter) level cls name attr =
+        match all meter |> Array.tryFind (fun m -> m.Ln=name && m.Class=cls) with
+        | None -> Error 4uy
+        | Some m when not (canWrite meter level m attr) -> Error 3uy
+        | Some m when Result.isError (resolve meter m) -> Error 4uy
+        | Some m -> Ok m
+
     let write (meter:Meter) level cls name attr data =
         meter.WithLock(fun () ->
-            match objects meter |> Array.tryFind (fun m -> m.Ln=name && m.Class=cls) with
-            | None -> 4uy
-            | Some m when not (canWrite meter level m attr) -> 3uy
-            | Some _ when cls=8 ->
+            match writeTarget meter level cls name attr with
+            | Error code -> code
+            | Ok _ when cls=8 ->
                 try meter.Calibrate (MeterClock.decode data);0uy
                 with :? ArgumentException | :? InvalidOperationException -> 12uy
-            | Some m -> assign meter m data)
+            | Ok m -> assign meter m data)
 
     let private custom (meter:Meter) (op:Operation) (param:byte[]) =
         let ci = Globalization.CultureInfo.InvariantCulture

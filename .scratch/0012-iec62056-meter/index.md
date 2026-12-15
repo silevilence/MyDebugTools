@@ -1,6 +1,6 @@
 # 模拟电表 IEC 62056-46 / 47 进度与验收清单
 
-2026-12-15 已确认[首版需求](spec.md)。12 项实现及验收已完成。操作步骤见[模拟电表说明](../../docs/electric-meter.md)，测试范围和复测情况见[验收记录](#验收记录)。
+2026-12-15 已确认[首版需求](spec.md)。13 项实现及验收已完成。操作步骤见[模拟电表说明](../../docs/electric-meter.md)，测试范围和复测情况见[验收记录](#验收记录)。
 
 ## 需求进度
 
@@ -14,6 +14,7 @@
 - [x] 6. 实现属性与方法的分级授权、SET 写入及 ACTION 清零、移时和自定义赋值。
 - [x] 7. 实现三种 HLS、Suite 0 报文保护和跨重启计数器管理。
 - [x] 8. 完成以下互通、异常及回归验收，记录证据。
+- [x] 9. 追加 SET 分块和列表读写，覆盖 HDLC 分帧及 Suite 0。
 
 ## 实现任务
 
@@ -33,6 +34,7 @@
 | [x] [10 用 HLS-GMAC 认证并在重连后拒绝旧报文](issues/10-hls-gmac.md) | 09 | 3、11、12、15、16 |
 | [x] [11 用 Suite 0 保护读写和动作并拒绝篡改及重放](issues/11-suite0.md) | 07、08、10 | 11、13–17 |
 | [x] [12 迁移整表配置并完成多主站八种通信组合联调](issues/12-meter-migration.md) | 11 | 1–17 |
+| [x] [13 SET 分块和列表写入](issues/13-set-blocks.md) | 06、08、11 | 13、15、17 |
 
 ## 独立客户端互通
 
@@ -127,3 +129,11 @@ dotnet test MyDebugTools.slnx -c Release --no-build --no-restore
 dotnet publish src/Desktop -c Release --no-build --no-restore -o artifacts/0012/publish
 pwsh -NoProfile -File tests/Desktop.ps1 -Publish artifacts/0012/publish -MeterOnly
 ```
+
+### 追加验收 · SET 分块与列表
+
+2026-12-15 复用本机 Gurux.DLMS 9.0.2612.1401、.NET 和 COM1/COM2，无新增下载。Release 解决方案构建 0 警告、0 错误。增加 [12 项 SET 用例](../../tests/Devices.Tests/SetBlocks.fs)后，设备整套 98 项通过。已更新本地发布目录。本次未重跑桌面自动化，使用回环 TCP 核对其完整 Wrapper 协商应答。
+
+- Gurux 在 HDLC、Wrapper 上分别用明文及 HLS-SHA256 + Suite 0 写入 188 字节，再完整读回。PDU 上限 96 字节，HDLC 信息帧上限 48 字节。每次收到中间确认时核对保存值未变。
+- 原始报文使用 C1 02、C1 03 分三块写入 1235，确认 C5 02 和最终 C5 03，曲线只增加一次变化。另验分块校时、来源中途删除、块号错序、重复、错误长度、未协商能力、调用标识不符、关联隔离、释放和超时。
+- 普通列表和标准列表首块分别用 C1 04、C1 05 核对，验证不完整列表无写入、完整列表逐项授权。另用 Gurux WriteList 和 ReadList 互通。该版本对超长列表发送连续的 C1 04，最终接受 C5 05。标准 C1 05 首块加 C1 03 续块仍返回 C5 04。

@@ -20,17 +20,21 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
     let mutable last = now()
     let mutable maxPdu = 4096
     let mutable services = 0uy
-    let mutable blocks = false
-    let mutable transfer : (byte*int*byte[]*int) option = None
+    let writes = SetService(meter,status)
+    let mutable transferFlags = 0uy
+    let mutable readTransfer : (byte*int*byte[]*int) option = None
     let block invoke number (data:byte[]) offset =
         let count = min (maxPdu-12) (data.Length-offset)
         let finish = offset+count
         let final = finish=data.Length
-        transfer <- if final then None else Some(invoke,number,data,finish)
+        readTransfer <- if final then None else Some(invoke,number,data,finish)
         Some (Array.concat [[|0xC4uy;2uy;invoke;byte (Convert.ToInt32 final)|];intBytes number
                             [|0uy|];size count;data[offset..finish-1]])
+    let resetTransfers () =
+        writes.Reset()
+        readTransfer <- None
     let associate request =
-        transfer <- None
+        resetTransfers()
         challenge <- None
         connected <- false
         let context = hex (if protectedMode then "060760857405080103" else "060760857405080101")
@@ -82,11 +86,13 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
                     if protectedMode then Array.append (hex "A305A103020100") (tlv 0xA4uy (tlv 4uy (hex m.Responder)))
                     else hex "A305A103020100"
             let response = hex "0800065F1F040000001010000007"
-            maxPdu <- min 4096 (u16 init 12) - (if protectedMode then 21 else 0)
-            response[8] <- init[10] &&& 16uy
+            let limit = min 4096 (u16 init 12)
+            maxPdu <- limit - (if protectedMode then 21 else 0)
+            response[10..11] <- word limit
             services <- init[11] &&& 0x19uy
             response[9] <- services
-            blocks <- response[8]<>0uy
+            transferFlags <- init[10] &&& (if services &&& 8uy<>0uy then 0x1Auy else 0x10uy)
+            response[8] <- transferFlags
             let response = if protectedMode then Gcm.protect m 0x28uy (Counters.next m) response else response
             connected <- true
             tlv 0x61uy (Array.concat [tlv 0xA1uy context;hex "A203020100";auth;tlv 0xBEuy (tlv 4uy response)])
@@ -112,6 +118,21 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
             status "HLS 已双向认证"
             Some (Array.append [|0xC7uy;1uy;request[2];0uy;1uy;0uy|] (tlv 9uy proof))
 
+    // MultipleReferences is negotiated for both SET and GET. A master can
+    // read back the same list even if its encoded values span several PDUs.
+    let readResponse invoke kind (data:byte[]) =
+        readTransfer <- None
+        if data.Length+3<=maxPdu then Some (Array.append [|0xC4uy;kind;invoke|] data)
+        elif transferFlags &&& 16uy=0uy then Some [|0xC4uy;1uy;invoke;1uy;14uy|]
+        else
+            let payload = if kind=1uy then data[1..] else data
+            block invoke 1 payload 0
+
+    let read cls name index =
+        match Cosem.read meter level cls name index with
+        | Ok value -> Array.append [|0uy|] value
+        | Error code -> status "读取被拒绝，请检查对象与权限"; [|1uy;code|]
+
     let service (request:byte[]) =
         match request[0] with
         | 0xC3uy when challenge.IsSome && request[1]=1uy && request[3..12]=hex "000F0000280000FF0101" -> authenticate request
@@ -122,23 +143,23 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
             let code = Cosem.action meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[12..]
             if code<>0uy then status $"ACTION 被拒绝 · 结果 {code}"
             Some [|0xC7uy;1uy;request[2];code;0uy|]
-        | 0xC1uy when request.Length>=14 && request[1]=1uy && request[12]=0uy ->
-            let code = Cosem.write meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[13..]
-            if code<>0uy then status $"SET 被拒绝 · 结果 {code}"
-            Some [|0xC5uy;1uy;request[2];code|]
+        | 0xC1uy when request.Length>=3 ->
+            Some (writes.Handle level (transferFlags &&& 8uy<>0uy) (transferFlags &&& 2uy<>0uy) maxPdu request)
         | 0xC0uy when request.Length=7 && request[1]=2uy ->
-            match transfer with
+            match readTransfer with
             | Some(id,num,data,offset) when id=request[2] && intBytes num=request[3..] -> block id (num+1) data offset
             | _ -> Some [|0xC4uy;1uy;request[2];1uy;19uy|]
         | 0xC0uy when request.Length=13 && request[1]=1uy && request[12]=0uy ->
-            transfer <- None
-            let head = [|0xC4uy;1uy;request[2]|]
-            let read () = Cosem.read meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11])
-            match meter.WithLock read with
-            | Ok value when value.Length+4>maxPdu ->
-                if blocks then block request[2] 1 value 0 else Some (Array.append head [|1uy;14uy|])
-            | Ok value -> Some (Array.concat [head;[|0uy|];value])
-            | Error code -> status "读取被拒绝，请检查对象与权限"; Some (Array.append head [|1uy;code|])
+            meter.WithLock(fun () -> read (u16 request 3) (Cosem.ln request[5..10]) (int request[11]))
+            |> readResponse request[2] 1uy
+        | 0xC0uy when request.Length>=4 && request[1]=3uy && transferFlags &&& 2uy<>0uy ->
+            try
+                let targets,finish = AttributeRequest.descriptors true request 3
+                if finish<>request.Length then raise AttributeRequest.Malformed
+                let data = meter.WithLock(fun () ->
+                    targets |> Array.map (fun a -> read a.Class a.Name a.Index) |> Array.concat)
+                readResponse request[2] 3uy (Array.append (size targets.Length) data)
+            with AttributeRequest.Malformed -> Some [|0xC4uy;1uy;request[2];1uy;12uy|]
         | _ -> Some (hex "D80102")
 
     let encrypted (m:Master) (packet:byte[]) =
@@ -160,7 +181,7 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
     member this.Handle (request:byte[]) =
         if this.Expired then
             connected <- false
-            transfer <- None
+            resetTransfers()
             challenge <- None
             status "关联已超时"
         last <- now()
@@ -171,7 +192,7 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
             | _ when not connected -> Some (hex "D80101")
             | 0x62uy ->
                 connected <- false
-                transfer <- None
+                resetTransfers()
                 challenge <- None
                 status "已释放"
                 Some (hex "6303800100")

@@ -19,6 +19,7 @@
     <Compile Include="Gcm.fs" />
     <Compile Include="Hdlc.fs" />
     <Compile Include="Cosem.fs" />
+    <Compile Include="SetService.fs" />
     <Compile Include="Dlms.fs" />
     <Compile Include="Dlt645.fs" />
     <Compile Include="Ui.fs" />
