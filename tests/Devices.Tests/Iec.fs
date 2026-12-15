@@ -124,3 +124,36 @@ let guruxHdlc () =
     Assert.Equal(1234,unbox<int> (read()))
     run (c.ReleaseRequest()) |> ignore
     run [|c.DisconnectRequest()|] |> ignore
+
+let catalog =
+    let select (r:Reading) =
+        match r.Id with
+        | "02010100" -> preset r.Id "220.1"
+        | "02030000" -> preset r.Id "-12.3456"
+        | "00010000" -> preset r.Id "12.34"
+        | _ -> r
+    {initial with Rows=Array.map select Values.catalog}
+
+let discover (c:GXDLMSSecureClient) run =
+    let reply:GXReplyData = run (c.GetObjectsRequest())
+    c.ParseObjects(reply.Data,true)
+
+[<Theory>]
+[<InlineData(InterfaceType.WRAPPER)>]
+[<InlineData(InterfaceType.HDLC)>]
+let directory mode =
+    use fleet = new Fleet(path())
+    let d,port = server fleet catalog
+    use tcp = connect port
+    let c = clientFor mode
+    c.MaxReceivePDUSize <- 96us
+    let run = login tcp c
+    let entries = discover c run
+    Assert.True(d.Sent>10L)
+    Assert.Equal(35,entries.Count)
+    for m in Obis.common do
+        let item = entries.FindByLN(enum<ObjectType> m.Class,m.Ln)
+        Assert.NotNull item
+        if m.Class=3 then
+            let expected = match m.Source with "02010100" -> 2201 | "02030000" -> -123456 | "00010000" -> 1234 | _ -> 0
+            Assert.Equal(expected,unbox<int> (run (c.Read(item,2))).Value)

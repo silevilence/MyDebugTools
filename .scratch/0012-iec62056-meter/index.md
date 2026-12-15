@@ -23,8 +23,8 @@
 | --- | --- | --- |
 | [x] [01 用 47 Wrapper 免密读取表号和正向有功总电能](issues/01-wrapper-read.md) | 无 | 1–4、6、7、9、11、12 |
 | [x] [02 用 46 HDLC 读取同一只表并与 47、645 同端口通信](issues/02-hdlc-read.md) | 01 | 1–4、6、9、11、12 |
-| 进行中 [03 发现常用 OBIS 对象并分块读取完整目录](issues/03-obis-directory.md) | 01 | 5–7、9、11、12 |
-| [04 把自定义 OBIS 映射到指定标识字段](issues/04-custom-obis.md) | 03 | 5、6、8、9、12 |
+| [x] [03 发现常用 OBIS 对象并分块读取完整目录](issues/03-obis-directory.md) | 01 | 5–7、9、11、12 |
+| 进行中 [04 把自定义 OBIS 映射到指定标识字段](issues/04-custom-obis.md) | 03 | 5、6、8、9、12 |
 | [05 按主站配置免密或 LLS 登录及属性读取权限](issues/05-lls-access.md) | 03 | 3–5、11、12、15 |
 | [06 用 SET 修改指定字段并跨协议读回](issues/06-set-values.md) | 02、04、05 | 2、8、9、13、15 |
 | [07 用 ACTION 清零寄存器或执行自定义字段赋值](issues/07-register-actions.md) | 06 | 8、9、12、14、15 |

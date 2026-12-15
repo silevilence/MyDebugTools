@@ -244,7 +244,9 @@ module MeterPanel =
         let edit,show,add,refreshEditor = editor meter report
         let graph,refreshGraph = chart meter
         let table = StackPanel(Spacing=3.)
-        let scroll = ScrollViewer(Content=table,MinHeight=100.,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto)
+        let listing = TextBlock(TextWrapping=TextWrapping.Wrap,IsVisible=false)
+        let listObjects = action "OBIS 目录" (fun () -> listing.IsVisible <- not listing.IsVisible)
+        let scroll = ScrollViewer(Content=stack [listing;table],MinHeight=100.,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto)
         let confirm = ContentControl()
         let ask text caption apply =
             let close () = confirm.Content <- null
@@ -285,6 +287,7 @@ module MeterPanel =
             block
         let render () =
             revision <- meter.Revision
+            listing.Text <- Cosem.describe meter
             let rows = meter.Rows
             count.Text <- $"共 {rows.Length} 个标识"
             count.IsVisible <- rows.Length>0
@@ -322,7 +325,7 @@ module MeterPanel =
             previous <- rows
 
         panel.RowDefinitions[5].MinHeight <- 102.
-        for c in [summary :> Control;form;row [add;load;export;count;feedback];edit;confirm;scroll;graph] do
+        for c in [summary :> Control;form;row [add;load;export;listObjects;count;feedback];edit;confirm;scroll;graph] do
             Grid.SetRow(c,panel.Children.Count)
             panel.Children.Add c
         let refresh () =

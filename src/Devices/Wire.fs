@@ -8,6 +8,7 @@ module Wire =
     let hex (s:string) = Convert.FromHexString s
     let word (n:int) = [|byte (n >>> 8); byte n|]
     let u16 (data:byte[]) i = int data[i]*256 + int data[i+1]
+    let intBytes (n:int) = BitConverter.GetBytes(Net.IPAddress.HostToNetworkOrder n)
     let size n =
         if n<128 then [|byte n|]
         elif n<256 then [|129uy;byte n|]

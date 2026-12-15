@@ -6,29 +6,21 @@ open MyDebugTools.Contracts
 
 open Wire
 
-module Cosem =
-    let serial = "0.0.96.1.0.255"
-    let energy = "1.0.1.8.0.255"
-    let ln (data:byte[]) = data |> Array.map string |> String.concat "."
-    let read (meter:Meter) cls name attr =
-        match cls,name,attr with
-        | 1,n,2 when n=serial -> Ok (tlv 10uy (Text.Encoding.ASCII.GetBytes meter.Options.Address))
-        | 3,n,a when n=energy ->
-            match meter.Find "00010000" with
-            | Some r when r.Types=[|"BCD4.2"|] ->
-                match a with
-                | 2 ->
-                    let raw = Int32.Parse(r.Values[0].Replace(".",""))
-                    Ok (Array.append [|5uy|] (BitConverter.GetBytes(Net.IPAddress.HostToNetworkOrder raw)))
-                | 3 -> Ok (hex "02020F01161E")
-                | _ -> Error 3uy
-            | _ -> Error 4uy
-        | _ -> Error 4uy
-
 type Association(meter:Meter,client:int) =
     let mutable connected = false
     let mutable last = Environment.TickCount64
+    let mutable maxPdu = 4096
+    let mutable blocks = false
+    let mutable transfer : (byte*int*byte[]*int) option = None
+    let block invoke number (data:byte[]) offset =
+        let count = min (maxPdu-12) (data.Length-offset)
+        let finish = offset+count
+        let final = finish=data.Length
+        transfer <- if final then None else Some(invoke,number,data,finish)
+        Some (Array.concat [[|0xC4uy;2uy;invoke;byte (Convert.ToInt32 final)|];intBytes number
+                            [|0uy|];size count;data[offset..finish-1]])
     let associate request =
+        transfer <- None
         connected <- false
         let context = hex "060760857405080101"
         let reject = hex "6117A109060760857405080101A203020101A305A10302010D"
@@ -39,6 +31,9 @@ type Association(meter:Meter,client:int) =
         else
             connected <- true
             let response = hex "0800065F1F040000001010000007"
+            maxPdu <- min 4096 (u16 init 12)
+            response[8] <- init[10] &&& 16uy
+            blocks <- response[8]<>0uy
             tlv 0x61uy (Array.concat [tlv 0xA1uy context;hex "A203020100A305A103020100";tlv 0xBEuy (tlv 4uy response)])
 
     member _.Expired = Environment.TickCount64-last>60000L
@@ -50,9 +45,16 @@ type Association(meter:Meter,client:int) =
             | 0x60uy -> Some (associate request)
             | _ when not connected -> Some (hex "D80101")
             | 0x62uy -> connected <- false; Some (hex "6303800100")
+            | 0xC0uy when request.Length=7 && request[1]=2uy ->
+                match transfer with
+                | Some(id,num,data,offset) when id=request[2] && intBytes num=request[3..] -> block id (num+1) data offset
+                | _ -> Some [|0xC4uy;1uy;request[2];1uy;19uy|]
             | 0xC0uy when request.Length=13 && request[1]=1uy && request[12]=0uy ->
+                transfer <- None
                 let head = [|0xC4uy;1uy;request[2]|]
                 match Cosem.read meter (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) with
+                | Ok value when value.Length+4>maxPdu ->
+                    if blocks then block request[2] 1 value 0 else Some (Array.append head [|1uy;14uy|])
                 | Ok value -> Some (Array.concat [head;[|0uy|];value])
                 | Error code -> Some (Array.append head [|1uy;code|])
             | _ -> Some (hex "D80102")
