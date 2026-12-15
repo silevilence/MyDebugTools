@@ -251,3 +251,29 @@ let crossProtocolWrite () =
     let row,_,samples = meter.Trace().Value
     Assert.Equal<string>([|"7";"220.2";"ABCD"|],row.Values)
     Assert.Equal(3,samples.Length)
+
+let withMethods (file:MeterFile) methods =
+    {file with Options={file.Options with Iec={file.Options.Iec with Methods=methods}}}
+
+[<Theory>]
+[<InlineData(InterfaceType.WRAPPER)>]
+[<InlineData(InterfaceType.HDLC)>]
+let actions mode =
+    let reset = {Obis.standard 3 second.Ln 1 with Minimum=1}
+    let parameter = {reset with Number=2;Source=multi.Id;Kind="UInt8";Parameter="Int32";Label="赋值"}
+    let fixedOp = {parameter with Number=3;Parameter="固定值";Constant="42"}
+    use fleet = new Fleet(path())
+    let d,port = server fleet (withMethods custom [|reset;parameter;fixedOp|])
+    use tcp = connect port
+    let c = clientFor mode
+    let run = login tcp c
+    let item = Objects.GXDLMSRegister(second.Ln)
+    run (item.Reset c) |> ignore
+    Assert.Equal(0,unbox<int> (run (c.Read(item,2))).Value)
+    let check value =
+        let file = MeterConfig.load (d.Get "Settings:devices.meter")
+        Assert.Equal<string>([|value;"0.0";"ABCD"|],file.Rows[0].Values)
+    run (c.Method(item,2,99,DataType.Int32)) |> ignore
+    check "99"
+    run (c.Method(item,3,0y,DataType.Int8)) |> ignore
+    check "42"

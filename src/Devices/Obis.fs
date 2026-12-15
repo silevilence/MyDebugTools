@@ -9,6 +9,12 @@ type Mapping = {
     Scale:int; Unit:int
 }
 
+[<CLIMutable>]
+type Operation = {
+    Class:int; Ln:string; Number:int; Label:string; Minimum:int
+    Source:string; Field:int; Kind:string; Parameter:string; Constant:string
+}
+
 module Obis =
     let serial = "0.0.96.1.0.255"
     let directory = "0.0.40.0.0.255"
@@ -55,3 +61,24 @@ module Obis =
                 invalidOp "请检查 OBIS、属性编号和认证等级。"
             if r.Write>0 && (r.Attribute<>2 || r.Ln=serial || r.Ln=directory) then invalidOp "只能写入值属性。"
             if not (keys.Add((r.Ln,r.Attribute))) then invalidOp "同一属性只能设置一次权限。"
+
+    let standard cls ln number =
+        {Class=cls;Ln=ln;Number=number;Label=(if cls=3 then "清零" else "移时");Minimum=0
+         Source="";Field=0;Kind="";Parameter="";Constant=""}
+    let parameters = [|"Int32";"Float32";"Octets";"固定值"|]
+    let validateMethods (items:Operation[]) =
+        let keys = Collections.Generic.HashSet<string*int*int>()
+        for op in items do
+            if isNull(box op) || not (validLn op.Ln) || op.Minimum<0 || op.Minimum>3 ||
+               not (List.contains op.Class [1;3]) || op.Number<1 || op.Number>127 ||
+               not (keys.Add((op.Ln,op.Class,op.Number))) then invalidOp "请检查对象类、OBIS 和方法编号，不能重复。"
+            if op.Class=3 && op.Number=1 then
+                if op.Source<>"" || op.Parameter<>"" then invalidOp "Register 方法 1 仅用于清零。"
+            else
+                if op.Ln=serial || op.Ln=directory || String.IsNullOrWhiteSpace op.Label ||
+                   Values.identifier op.Source<>op.Source || op.Field<0 || op.Field>=188 ||
+                   not (Array.contains op.Parameter parameters) then invalidOp "请检查方法名称、类型和目标字段。"
+                Values.size op.Kind |> ignore
+                if op.Parameter="固定值" then
+                    Values.normalize {Id=op.Source;Name="";Types=[|op.Kind|];Values=[|op.Constant|]} |> ignore
+                elif op.Kind.StartsWith("Hex")<>(op.Parameter="Octets") then invalidOp "原始字节参数必须和 Hex 字段配对。"

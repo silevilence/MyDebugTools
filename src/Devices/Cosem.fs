@@ -8,7 +8,7 @@ module Cosem =
     let energy = "1.0.1.8.0.255"
     let ln (data:byte[]) = data |> Array.map string |> String.concat "."
     let logical (m:Mapping) = m.Ln.Split('.') |> Array.map Byte.Parse |> tlv 9uy
-    let common m = Obis.common |> Array.contains m
+    let common (m:Mapping) = Obis.common |> Array.contains m
     let factor (m:Mapping) =
         if common m then pown 10M (Int32.Parse(m.Kind.Split('.')[1]))
         else pown 10M (-m.Scale)
@@ -51,24 +51,44 @@ module Cosem =
             | Ok v ->
                 let unit = Obis.unitName m.Unit
                 let kind = if m.Class=1 then "Data" else $"Register · ×10^{m.Scale} {unit}"
-                Some $"{m.Ln}   {m.Label}   {m.Source} / 字段 {m.Field+1}   {v}   {m.Kind} → {kind}")
+                let aliases =
+                    [ for other in all meter do
+                        if other.Source=m.Source && other.Field=m.Field && other.Ln<>m.Ln then other.Ln
+                      for op in meter.Options.Iec.Methods do
+                        if op.Source=m.Source && op.Field=m.Field then $"{op.Ln} 方法 {op.Number}" ]
+                let shared = if aliases.IsEmpty then "" else " · 共用字段："+String.concat "、" aliases
+                Some $"{m.Ln}   {m.Label}   {m.Source} / 字段 {m.Field+1}   {v}   {m.Kind} → {kind}{shared}")
         |> String.concat Environment.NewLine
 
-    let attributes m = if m.Class=3 then [1;2;3] else [1;2]
+    let attributes (m:Mapping) = if m.Class=3 then [1;2;3] else [1;2]
     let sequence (entries:byte[][]) = Array.concat [[|1uy|];size entries.Length;Array.concat entries]
-    let canRead (meter:Meter) level m attr =
+    let canRead (meter:Meter) level (m:Mapping) attr =
         Access.allowed level (Access.rule meter.Options.Iec.Rules m.Ln attr).Read
-    let canWrite (meter:Meter) level m attr =
+    let canWrite (meter:Meter) level (m:Mapping) attr =
         attr=2 && m.Source<>"" && Access.allowed level (Access.rule meter.Options.Iec.Rules m.Ln attr).Write
     let rights meter level m attr =
         (if canRead meter level m attr then 1uy else 0uy) ||| (if canWrite meter level m attr then 2uy else 0uy)
+    let methods (meter:Meter) (m:Mapping) =
+        let configured =
+            meter.Options.Iec.Methods |> Array.filter (fun op ->
+                op.Ln=m.Ln && op.Class=m.Class &&
+                (op.Source="" || (meter.Find op.Source |> Option.exists (fun r -> Array.tryItem op.Field r.Types=Some op.Kind))))
+        if m.Class=3 && not (configured |> Array.exists (fun op -> op.Number=1)) then
+            Array.append [|Obis.standard 3 m.Ln 1|] configured
+        else configured
+
     let directory meter level =
         objects meter
-        |> Array.filter (fun m -> attributes m |> List.exists (fun a -> rights meter level m a<>0uy))
+        |> Array.filter (fun m ->
+            (attributes m |> List.exists (fun a -> rights meter level m a<>0uy)) ||
+            (methods meter m |> Array.exists (fun op -> Access.allowed level op.Minimum)))
         |> Array.map (fun m ->
             let attrs =
                 attributes m |> List.map (fun a -> [|2uy;3uy;15uy;byte a;22uy;rights meter level m a;0uy|]) |> List.toArray
-            Array.concat [hex "020412";word m.Class;hex "1100";logical m;hex "0202";sequence attrs;hex "0100"])
+            let actions =
+                methods meter m |> Array.map (fun op ->
+                    [|2uy;2uy;15uy;byte op.Number;22uy;(if Access.allowed level op.Minimum then 1uy else 0uy)|])
+            Array.concat [hex "020412";word m.Class;hex "1100";logical m;hex "0202";sequence attrs;sequence actions])
         |> sequence
 
     let read (meter:Meter) level cls name attr =
@@ -87,7 +107,7 @@ module Cosem =
             | 3 when cls=3 -> Ok [|2uy;2uy;15uy;byte m.Scale;22uy;byte m.Unit|]
             | _ -> Error 3uy
 
-    let decode m (data:byte[]) =
+    let decode (m:Mapping) (data:byte[]) =
         let ci = Globalization.CultureInfo.InvariantCulture
         let i32 () = Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,1))
         match data[0],data.Length with
@@ -100,7 +120,7 @@ module Cosem =
         | _ -> invalidOp "类型或长度不匹配"
 
     // Validate a complete replacement, then commit only if encoding it gives the original wire value.
-    let assign (meter:Meter) m (data:byte[]) =
+    let assign (meter:Meter) (m:Mapping) (data:byte[]) =
         try
             match meter.Find m.Source with
             | Some r when Array.tryItem m.Field r.Types=Some m.Kind ->
@@ -118,3 +138,38 @@ module Cosem =
             | None -> 4uy
             | Some m when not (canWrite meter level m attr) -> 3uy
             | Some m -> assign meter m data)
+
+    let private custom (meter:Meter) (op:Operation) (param:byte[]) =
+        let ci = Globalization.CultureInfo.InvariantCulture
+        let i32 () = Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(param,2))
+        let value =
+            match op.Parameter with
+            | "固定值" when param=[|0uy|] || param=hex "010F00" -> op.Constant
+            | "Int32" when param.Length=6 && param[..1]=hex "0105" -> string (i32())
+            | "Float32" when param.Length=6 && param[..1]=hex "0117" ->
+                BitConverter.Int32BitsToSingle(i32()).ToString("R",ci)
+            | "Octets" when param.Length>=3 ->
+                let bytes = param[param.Length-Values.size op.Kind..]
+                if param<>Array.append [|1uy|] (tlv 9uy bytes) then invalidOp "参数错误"
+                Convert.ToHexString bytes
+            | _ -> invalidOp "参数错误"
+        let r = (meter.Find op.Source).Value
+        let next = Values.normalize {r with Values=Array.updateAt op.Field value r.Values}
+        if op.Kind="Float32" && op.Parameter="Int32" && double (Single.Parse(value,ci))<>double (i32()) then 12uy
+        else meter.Set next;0uy
+
+    let action (meter:Meter) level cls name number param =
+        meter.WithLock(fun () ->
+            match objects meter |> Array.tryFind (fun m -> m.Ln=name && m.Class=cls) with
+            | None -> 4uy
+            | Some m ->
+                match methods meter m |> Array.tryFind (fun op -> op.Number=number) with
+                | None -> 4uy
+                | Some op when not (Access.allowed level op.Minimum) -> 3uy
+                | Some op ->
+                    try
+                        if cls=3 && number=1 then
+                            if param=[|0uy|] || param=hex "010F00" then assign meter m (encode m "0") else 12uy
+                        else custom meter op param
+                    with
+                    | :? InvalidOperationException | :? OverflowException | :? FormatException -> 12uy)

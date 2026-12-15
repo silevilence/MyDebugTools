@@ -49,7 +49,7 @@ type Association(meter:Meter,client:int) =
             let response = hex "0800065F1F040000001010000007"
             maxPdu <- min 4096 (u16 init 12)
             response[8] <- init[10] &&& 16uy
-            response[9] <- init[11] &&& 0x18uy
+            response[9] <- init[11] &&& 0x19uy
             blocks <- response[8]<>0uy
             tlv 0x61uy (Array.concat [tlv 0xA1uy context;hex "A203020100A305A103020100";tlv 0xBEuy (tlv 4uy response)])
 
@@ -62,6 +62,10 @@ type Association(meter:Meter,client:int) =
             | 0x60uy -> Some (associate request)
             | _ when not connected -> Some (hex "D80101")
             | 0x62uy -> connected <- false; status "已释放"; Some (hex "6303800100")
+            | 0xC3uy when request.Length>=13 && request[1]=1uy ->
+                let code = Cosem.action meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[12..]
+                if code<>0uy then status $"ACTION 被拒绝 · 结果 {code}"
+                Some [|0xC7uy;1uy;request[2];code;0uy|]
             | 0xC1uy when request.Length>=14 && request[1]=1uy && request[12]=0uy ->
                 let code = Cosem.write meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[13..]
                 if code<>0uy then status $"SET 被拒绝 · 结果 {code}"

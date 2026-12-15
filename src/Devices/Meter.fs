@@ -9,7 +9,7 @@ open MyDebugTools.Contracts
 open MyDebugTools.Devices
 
 [<CLIMutable>]
-type IecSettings = { Port:int; Address:int; Mappings:Mapping[]; Masters:Master[]; Rules:Permission[] }
+type IecSettings = { Port:int; Address:int; Mappings:Mapping[]; Masters:Master[]; Rules:Permission[]; Methods:Operation[] }
 
 [<CLIMutable>]
 type MeterOptions = {
@@ -31,7 +31,7 @@ type MeterFile = { Version:int; Options:MeterOptions; Rows:Reading[]; Watch:stri
 module MeterConfig =
     let defaults =
         {Address="000000000001";LittleEndian=true;AllowFE=true;RequirePassword=false
-         Iec={Port=1;Address=1;Mappings=[||];Masters=[|Access.guest|];Rules=[||]};Password="00000000";Enabled=[|"dlt645.2007"|]}
+         Iec={Port=1;Address=1;Mappings=[||];Masters=[|Access.guest|];Rules=[||];Methods=[||]};Password="00000000";Enabled=[|"dlt645.2007"|]}
 
     let validate (o:MeterOptions) =
         if isNull(box o) then invalidOp "文件中缺少电表设置。"
@@ -43,11 +43,13 @@ module MeterConfig =
         if isNull o.Enabled || o.Enabled.Length=0 || Array.exists String.IsNullOrWhiteSpace o.Enabled then
             invalidOp "请至少选择一种通信协议。"
         let iec = if isNull(box o.Iec) then defaults.Iec else o.Iec
-        let iec = if isNull iec.Mappings then {iec with Mappings=[||];Masters=[|Access.guest|];Rules=[||]} else iec
+        let iec = if isNull iec.Mappings then {iec with Mappings=[||];Masters=[|Access.guest|];Rules=[||];Methods=[||]} else iec
         let iec =
             {iec with Masters=(if isNull iec.Masters then defaults.Iec.Masters else iec.Masters)
+                      Methods=(if isNull iec.Methods then [||] else iec.Methods)
                       Rules=(if isNull iec.Rules then [||] else iec.Rules)}
         Access.validateMasters iec.Masters
+        Obis.validateMethods iec.Methods
         Obis.validateRules iec.Rules
         Obis.validate iec.Mappings
         if iec.Address<1 || iec.Address>0xFFFFFFF then invalidOp "HDLC 服务端地址应为 1 至 268435455。"

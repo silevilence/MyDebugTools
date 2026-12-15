@@ -145,3 +145,38 @@ module IecEditor =
         editor "主站" meter.Options.Iec.Masters describe
             [row [id;mode;password];label "编辑时留空保留原密码。密码仅在本机保存，复制或迁移后请补填。"]
             load capture (fun others m -> Access.validateMasters (Array.append others [|m|])) report
+
+    let methods (meter:Meter) report =
+        let ln = input "方法目标 OBIS" 165.
+        let cls = choice "方法对象类" [|"Register";"Data"|]
+        let id = input "方法编号" 73.
+        let name = input "方法名称" 120.
+        let access = choice "ACTION 权限" levels
+        let kind = choice "方法参数" Obis.parameters
+        let value = input "固定值" 115.
+        let fields,setTarget,target = binding meter
+        let load item =
+            let op = defaultArg item (Obis.standard 3 "" 1)
+            ln.Text <- op.Ln
+            cls.SelectedIndex <- if op.Class=3 then 0 else 1
+            id.Text <- string op.Number
+            name.Text <- op.Label
+            access.SelectedIndex <- op.Minimum
+            setTarget op.Source op.Field
+            kind.SelectedIndex <- Array.tryFindIndex ((=) op.Parameter) Obis.parameters |> Option.defaultValue 0
+            value.Text <- op.Constant
+        let capture () =
+            let n = number id 1 127
+            let c = if cls.SelectedIndex=0 then 3 else 1
+            let op = {Obis.standard c ln.Text n with Minimum=access.SelectedIndex}
+            if c=3 && n=1 then
+                if name.Text<>"清零" then invalidOp "Register 方法 1 保留为清零。"
+                op
+            else
+                let source,index,t = target()
+                {op with Label=name.Text;Source=source;Field=index;Kind=t;Parameter=string kind.SelectedItem;Constant=value.Text}
+        editor "方法权限与赋值" meter.Options.Iec.Methods (fun op -> $"{op.Ln} · {op.Number} {op.Label}")
+            [row [cls;ln;id;name;label "ACTION";access]
+             label "Register 方法 1 清零。自定义方法需另选编号，填写下方赋值目标和参数。"
+             fields;row [kind;value]]
+            load capture (fun others op -> Obis.validateMethods (Array.append others [|op|])) report

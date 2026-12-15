@@ -35,6 +35,7 @@ module MeterPanel =
         let o = meter.Options
         let address = input "表号" 136. o.Address
         ToolTip.SetTip(address,"输入 1 至 12 位数字，不足 12 位时在左侧补零。")
+        let methodPanel,methods = IecEditor.methods meter report
         let masterPanel,masters = IecEditor.masters meter report
         let accessPanel,rules = IecEditor.permissions meter report
         let mappingPanel,mappings = IecEditor.mappings meter report
@@ -89,7 +90,7 @@ module MeterPanel =
                 if not (available() |> Array.exists (fun p -> Array.contains p.Id enabled)) then invalidOp "请至少选择一种可用的通信协议。"
                 let requirePassword = verify.IsChecked.GetValueOrDefault()
                 meter.Configure {
-                    Iec={Masters=masters();Rules=rules();Mappings=mappings();Address=Config.number "HDLC 服务端地址" 1 268435455 hdlc.Text;Port=Config.number "Wrapper 服务端口" 1 65535 port.Text}
+                    Iec={Methods=methods();Masters=masters();Rules=rules();Mappings=mappings();Address=Config.number "HDLC 服务端地址" 1 268435455 hdlc.Text;Port=Config.number "Wrapper 服务端口" 1 65535 port.Text}
                     Address=address.Text;LittleEndian=order.SelectedIndex=0;AllowFE=fe.IsChecked.GetValueOrDefault()
                     RequirePassword=requirePassword;Enabled=enabled
                     Password=if requirePassword then password.Text else meter.Options.Password }
@@ -106,6 +107,7 @@ module MeterPanel =
         form.Children.Add masterPanel
         form.Children.Add mappingPanel
         form.Children.Add accessPanel
+        form.Children.Add methodPanel
         form.Children.Add(row [verify;password;label "前 2 位是权限，后 6 位是密码（十六进制）";action "应用设置" apply])
         refresh()
         let scroll = ScrollViewer(Content=form,MaxHeight=280.)
