@@ -8,7 +8,11 @@ open Avalonia.Threading
 open MyDebugTools.Contracts
 
 [<CLIMutable>]
+type IecSettings = { Port:int }
+
+[<CLIMutable>]
 type MeterOptions = {
+    Iec:IecSettings
     Address:string
     LittleEndian:bool
     AllowFE:bool
@@ -26,7 +30,7 @@ type MeterFile = { Version:int; Options:MeterOptions; Rows:Reading[]; Watch:stri
 module MeterConfig =
     let defaults =
         {Address="000000000001";LittleEndian=true;AllowFE=true;RequirePassword=false
-         Password="00000000";Enabled=[|"dlt645.2007"|]}
+         Iec={Port=1};Password="00000000";Enabled=[|"dlt645.2007"|]}
 
     let validate (o:MeterOptions) =
         if isNull(box o) then invalidOp "文件中缺少电表设置。"
@@ -37,7 +41,9 @@ module MeterConfig =
             invalidOp "请输入 8 位十六进制数，前 2 位是权限，后 6 位是密码。例如 02000000。"
         if isNull o.Enabled || o.Enabled.Length=0 || Array.exists String.IsNullOrWhiteSpace o.Enabled then
             invalidOp "请至少选择一种通信协议。"
-        {o with Address=o.Address.PadLeft(12,'0');Password=o.Password.ToUpperInvariant();Enabled=Array.distinct o.Enabled}
+        let iec = if isNull(box o.Iec) then defaults.Iec else o.Iec
+        if iec.Port<1 || iec.Port>65535 then invalidOp "Wrapper 服务端口应为 1 至 65535。"
+        {o with Iec=iec;Address=o.Address.PadLeft(12,'0');Password=o.Password.ToUpperInvariant();Enabled=Array.distinct o.Enabled}
 
     let rows (items:Reading[]) =
         if isNull items then invalidOp "文件中没有标识表。"

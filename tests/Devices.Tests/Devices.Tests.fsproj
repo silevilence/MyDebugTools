@@ -3,10 +3,12 @@
     <Compile Include="Tests.fs" />
     <Compile Include="Modbus.fs" />
     <Compile Include="Meter.fs" />
+    <Compile Include="Iec.fs" />
     <ProjectReference Include="../../samples/MeterReader/MeterReader.fsproj" />
     <ProjectReference Include="../../src/Host/Host.fsproj" />
     <ProjectReference Include="../../samples/Temperature/Temperature.fsproj" />
     <ProjectReference Include="../../src/Devices/Devices.fsproj" />
+    <PackageReference Include="Gurux.DLMS" Version="9.0.2612.1401" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.9.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />

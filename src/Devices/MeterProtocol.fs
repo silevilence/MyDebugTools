@@ -32,42 +32,49 @@ module ElectricMeter =
             else offset <- offset+1
         answers,bytes[offset..]
 
-    let private create (available:unit -> MeterProtocol[]) settings =
+    let private create (extensions:unit -> MeterProtocol[]) settings =
         let meter = Meter(settings)
-        let buffers = Dictionary<string,byte[]>()
+        let iec = Iec meter
+        let available key = Array.append (iec.Protocols key) (extensions())
+        let buffers = Dictionary<string,int64*byte[]>()
         let mutable peers = fun () -> Array.empty<DevicePeer>
-        let selected () =
+        let selected key =
             let enabled = meter.Options.Enabled
-            available() |> Array.filter (fun p -> Array.contains p.Id enabled)
+            available key |> Array.filter (fun p -> Array.contains p.Id enabled)
         let start (channel:DeviceChannel) =
-            if Array.isEmpty (selected()) then invalidOp "所选通信协议都不可用。请在“插件管理”中启用对应插件，或在“电表设置”中改选其他协议。"
+            if Array.isEmpty (selected "") then invalidOp "所选通信协议都不可用。请在“插件管理”中启用对应插件，或在“电表设置”中改选其他协议。"
             peers <- channel.Peers
         let trim () =
             lock buffers (fun () ->
                 let live = peers()
+                iec.Trim(fun key -> live |> Array.exists (fun p -> p.Key=key))
                 for key in Seq.toArray buffers.Keys do
                     if not (Array.exists (fun peer -> peer.Key=key) live) then buffers.Remove key |> ignore)
         let receive (input:DeviceInput) : Task = task {
             let stream = input.Channel.Mode.StartsWith("TCP",StringComparison.Ordinal)
             let key = input.Source.Key
-            let bytes =
+            let answers =
                 lock buffers (fun () ->
-                    match buffers.TryGetValue key with
-                    | true,prior ->
-                        buffers.Remove key |> ignore
-                        Array.append prior input.Bytes
-                    | _ -> input.Bytes)
-            let answers,tail = parse (selected()) meter.Context stream bytes
-            if tail.Length>0 then lock buffers (fun () -> buffers[key] <- tail)
+                    let now = Environment.TickCount64
+                    let bytes =
+                        match buffers.TryGetValue key with
+                        | true,(since,prior) when now-since<3000L -> Array.append prior input.Bytes
+                        | _ -> input.Bytes
+                    buffers.Remove key |> ignore
+                    if not stream then iec.Trim(fun _ -> true)
+                    let replies,tail = parse (selected key) meter.Context stream bytes
+                    if tail.Length>0 then buffers[key] <- now,tail
+                    replies)
             for answer in answers do do! input.Reply answer
         }
         { ProtocolInstance.create receive with
             Start=start
-            Panel=fun () -> Some(MeterPanel.create meter available)
+            Panel=fun () -> Some(MeterPanel.create meter (fun () -> available ""))
             ConnectionsChanged=trim
             Stop=fun () ->
                 peers <- fun () -> Array.empty
                 buffers.Clear()
+                iec.Clear()
                 Task.CompletedTask
             Dispose=meter.Flush }
 

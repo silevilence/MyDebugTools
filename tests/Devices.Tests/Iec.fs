@@ -1,0 +1,99 @@
+module IecTests
+
+open System
+open System.Net
+open System.Net.Sockets
+open System.Text.Json
+open Gurux.DLMS
+open Gurux.DLMS.Enums
+open Gurux.DLMS.Secure
+open MyDebugTools.Devices
+open MyDebugTools.Devices.Meter
+open DeviceTests
+open MeterTests
+open Xunit
+
+let preset key value = {(Values.standard key).Value with Values=[|value|]}
+let initial =
+    {MeterConfig.load "" with
+        Options={MeterConfig.defaults with Enabled=[|"iec47";"dlt645.2007"|]}
+        Rows=[|preset "00000000" "99.99"; preset "00010000" "12.34"|]}
+
+let configure (d:Device) file =
+    d.Set("Protocol",ElectricMeter.id)
+    d.Set("Settings:"+ElectricMeter.id,JsonSerializer.Serialize<MeterFile> file)
+
+let server (fleet:Fleet) file =
+    let d = fleet.Add "IEC"
+    let port = tcpPort()
+    d.Set("Mode","TCP Server")
+    d.Set("ListenPort",string port)
+    configure d file
+    d.Open()
+    d,port
+
+let connect (port:int) =
+    let tcp = new TcpClient(ReceiveTimeout=3000,NoDelay=true)
+    tcp.Connect(IPAddress.Loopback,port)
+    tcp
+
+let receive (tcp:TcpClient) n =
+    let bytes = Array.zeroCreate<byte> n
+    tcp.GetStream().ReadExactly bytes
+    bytes
+let wrapperReply tcp =
+    let h = receive tcp 8
+    Array.append h (receive tcp (int h[6]*256+int h[7]))
+
+let clientFor mode =
+    let c = GXDLMSSecureClient()
+    c.UseLogicalNameReferencing <- true
+    c.ClientAddress <- 16
+    c.ServerAddress <- 1
+    c.InterfaceType <- mode
+    c
+
+let exchange (tcp:TcpClient) (c:GXDLMSSecureClient) (packets:byte[][]) =
+    let reply = GXReplyData()
+    let send (p:byte[]) =
+        tcp.GetStream().Write p
+        let frame = wrapperReply tcp
+        Assert.True(c.GetData(frame,reply,GXReplyData()),Convert.ToHexString frame)
+    for p in packets do send p
+    while reply.IsMoreData do send (c.ReceiverReady reply)
+    Assert.Equal(0s,reply.Error)
+    reply
+
+let login tcp (c:GXDLMSSecureClient) =
+    let run = exchange tcp c
+    c.ParseAAREResponse((run (c.AARQRequest())).Data)
+    run
+
+[<Fact>]
+let guruxWrapper () =
+    use fleet = new Fleet(path())
+    let d,port = server fleet initial
+    use tcp = connect port
+    let c = clientFor InterfaceType.WRAPPER
+    let run = login tcp c
+    let read (name:string) cls attr = (run (c.Read((let o = GXDLMSClient.CreateObject(cls) in o.LogicalName <- name; o),attr))).Value
+    Assert.Equal("000000000001",string (read Cosem.serial ObjectType.Data 2))
+    Assert.Equal(1234,unbox<int> (read Cosem.energy ObjectType.Register 2))
+    let scale = read Cosem.energy ObjectType.Register 3 :?> Collections.IList
+    Assert.Equal(1,Convert.ToInt32 scale[0])
+    Assert.Equal(30,Convert.ToInt32 scale[1])
+    use other = connect port
+    let get = (c.Read(Objects.GXDLMSRegister(Cosem.energy),2))[0]
+    other.GetStream().Write get
+    Assert.Equal(0xD8uy,(wrapperReply other)[8])
+    let wrong = Array.copy get
+    wrong[5] <- 2uy
+    tcp.GetStream().Write wrong
+    tcp.GetStream().Write(get,0,3)
+    let both = Array.append get[3..] get
+    tcp.GetStream().Write both
+    for _ in 1..2 do Assert.Equal(0xC4uy,(wrapperReply tcp)[8])
+    run (c.ReleaseRequest()) |> ignore
+    tcp.GetStream().Write get
+    Assert.Equal(0xD8uy,(wrapperReply tcp)[8])
+    wait (fun () -> d.Sent=9L)
