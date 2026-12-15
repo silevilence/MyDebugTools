@@ -80,6 +80,14 @@ open AttributeRequest
 /// each frame sequence, and Suite 0 has verified the current block.
 type internal SetService(meter:Meter,status:string -> unit) =
     let mutable pending : Transfer option = None
+    let reason = function
+        | 3uy -> "请检查该属性的写入权限和主站登录方式"
+        | 4uy -> "请检查 OBIS、对象类和对应的标识字段"
+        | 12uy -> "请检查报文长度、值类型和取值范围"
+        | 13uy -> "列表过长，请分成多个列表写入"
+        | 17uy -> "数据过长，已停止接收。请缩短数据后从首块重发"
+        | 18uy -> "找不到对应的首块，请核对调用标识并从首块重发"
+        | _ -> "请检查写入请求"
     let finish level invoke targets number (data:byte[]) =
         let isList,items,parts =
             match targets with
@@ -90,16 +98,25 @@ type internal SetService(meter:Meter,status:string -> unit) =
                 true,items,values items.Length data[offset..]
         let codes = meter.WithLock(fun () ->
             Array.map2 (fun a part -> Cosem.write meter level a.Class a.Name a.Index part) items parts)
-        if Array.exists ((<>) 0uy) codes then status "SET 被拒绝，请检查对象、权限与值类型"
+        match Array.tryFindIndex ((<>) 0uy) codes with
+        | None -> status $"SET 已写入 {items.Length} 项"
+        | Some i ->
+            let code = codes[i]
+            let count = Array.sumBy (fun c -> if c=0uy then 1 else 0) codes
+            let summary = if isList then $"已写入 {count}/{items.Length} 项，第 {i+1} 项 " else ""
+            status $"SET {summary}{items[i].Name} 写入失败（{code}）。{reason code}"
         result invoke isList number codes
 
     let receive level maxItems (state:Transfer) (request:byte[]) offset =
         if offset+6>request.Length then raise Malformed
         let number = Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(request,offset+1))
         let count,start = length request (offset+5)
-        let ack () = Array.append [|0xC5uy;2uy;state.Invoke|] (intBytes number)
+        let ack () =
+            status $"SET 已收到第 {number} 块，等待下一块，尚未写入"
+            Array.append [|0xC5uy;2uy;state.Invoke|] (intBytes number)
         let reject code =
-            status $"SET 分块被拒绝 · 结果 {code}"
+            if code=19uy then status $"SET 块号错误（19）。收到第 {number} 块，请发送第 {state.LastNumber+1} 块"
+            else status $"SET 分块写入失败（{code}）。{reason code}"
             match state.Targets with
             | Listed items -> result state.Invoke true (Some number) (Array.create items.Length code)
             | _ -> result state.Invoke false (Some number) [|code|]
@@ -137,7 +154,7 @@ type internal SetService(meter:Meter,status:string -> unit) =
     member _.Handle level blockEnabled listEnabled maxPdu (request:byte[]) =
         let kind,invoke = request[1],request[2]
         let reject code =
-            status $"SET 被拒绝 · 结果 {code}"
+            status $"SET 写入失败（{code}）。{reason code}"
             result invoke false None [|code|]
         // Allow for the result count, response header and final block number.
         let maxItems = maxPdu-10
@@ -155,7 +172,9 @@ type internal SetService(meter:Meter,status:string -> unit) =
                 (request[3]=0uy || (request[3]=1uy && u16 request 4=0))
             let isList = kind=4uy || kind=5uy
             let blocked = kind=2uy || kind=3uy || kind=5uy || embedded
-            if (blocked && not blockEnabled) || (isList && not listEnabled) then reject 3uy
+            if (blocked && not blockEnabled) || (isList && not listEnabled) then
+                status "SET 写入失败（3）。请重新连接并协商分块或列表写入"
+                result invoke false None [|3uy|]
             elif kind=3uy || embedded then
                 if embedded && request[3]=0uy && request[4..7]=intBytes 1 then start EmbeddedList 3
                 else

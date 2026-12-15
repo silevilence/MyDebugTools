@@ -14,7 +14,7 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
     let mutable challenge : (byte[]*byte[]*int64) option = None
     let mutable level = 0
     let status message =
-        let mode = if protectedMode then "Suite 0" else "业务明文"
+        let mode = if protectedMode then "Suite 0 加密" else "未加密"
         meter.Diagnostic <- $"主站 {client} · {mode} · {message}"
     let mutable connected = false
     let mutable last = now()
@@ -28,6 +28,7 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
         let finish = offset+count
         let final = finish=data.Length
         readTransfer <- if final then None else Some(invoke,number,data,finish)
+        status (if final then $"GET 已发送最后一块，共 {number} 块" else $"GET 已发送第 {number} 块，等待主站请求下一块")
         Some (Array.concat [[|0xC4uy;2uy;invoke;byte (Convert.ToInt32 final)|];intBytes number
                             [|0uy|];size count;data[offset..finish-1]])
     let resetTransfers () =
@@ -82,7 +83,7 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
                     Array.concat [hex "A305A10302010E";title;hex "880207808907608574050802";[|byte m.Auth|];tlv 0xAAuy (tlv 0x80uy nonce)]
                 | None ->
                     level <- m.Auth+1
-                    status (if level=1 then "免密已关联" else "LLS 已认证")
+                    status (if level=1 then "已免密登录" else "LLS 已认证")
                     if protectedMode then Array.append (hex "A305A103020100") (tlv 0xA4uy (tlv 4uy (hex m.Responder)))
                     else hex "A305A103020100"
             let response = hex "0800065F1F040000001010000007"
@@ -107,7 +108,7 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
             if m.Auth=5 then Gcm.verify m nonce request[13..]
             else CryptographicOperations.FixedTimeEquals(tlv 9uy (Access.proof m secret nonce peer true),request[13..])
         if now()-since>30000L || not (verify()) then
-            status "HLS 证明错误或挑战超时"
+            status "HLS 验证失败，请核对密码或密钥并在 30 秒内完成认证"
             Some [|0xC7uy;1uy;request[2];3uy;0uy|]
         else
             let proof =
@@ -123,7 +124,9 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
     let readResponse invoke kind (data:byte[]) =
         readTransfer <- None
         if data.Length+3<=maxPdu then Some (Array.append [|0xC4uy;kind;invoke|] data)
-        elif transferFlags &&& 16uy=0uy then Some [|0xC4uy;1uy;invoke;1uy;14uy|]
+        elif transferFlags &&& 16uy=0uy then
+            status "GET 数据过长（14）。请重新连接并协商分块读取"
+            Some [|0xC4uy;1uy;invoke;1uy;14uy|]
         else
             let payload = if kind=1uy then data[1..] else data
             block invoke 1 payload 0
@@ -131,35 +134,45 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
     let read cls name index =
         match Cosem.read meter level cls name index with
         | Ok value -> Array.append [|0uy|] value
-        | Error code -> status "读取被拒绝，请检查对象与权限"; [|1uy;code|]
+        | Error code ->
+            let hint = if code=3uy then "请检查属性编号和读取权限" else "请检查 OBIS、对象类和对应的标识字段"
+            status $"GET 读取 {name} 属性 {index} 失败（{code}）。{hint}"
+            [|1uy;code|]
 
     let service (request:byte[]) =
         match request[0] with
         | 0xC3uy when challenge.IsSome && request[1]=1uy && request[3..12]=hex "000F0000280000FF0101" -> authenticate request
         | _ when challenge.IsSome -> status "请先完成 HLS 认证";Some (hex "D80101")
-        | 0xC3uy when services &&& 1uy=0uy -> Some [|0xC7uy;1uy;request[2];3uy;0uy|]
-        | 0xC1uy when services &&& 8uy=0uy -> Some [|0xC5uy;1uy;request[2];3uy|]
+        | 0xC3uy when services &&& 1uy=0uy -> status "请重新连接并协商 ACTION 方法调用";Some [|0xC7uy;1uy;request[2];3uy;0uy|]
+        | 0xC1uy when services &&& 8uy=0uy -> status "请重新连接并协商 SET 写入";Some [|0xC5uy;1uy;request[2];3uy|]
         | 0xC3uy when request.Length>=13 && request[1]=1uy ->
             let code = Cosem.action meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[12..]
-            if code<>0uy then status $"ACTION 被拒绝 · 结果 {code}"
+            match code with
+            | 0uy -> status "ACTION 方法已执行"
+            | 3uy -> status "ACTION 调用失败（3）。请检查方法调用权限和主站登录方式"
+            | 4uy -> status "ACTION 调用失败（4）。请检查目标 OBIS、方法编号和标识字段"
+            | _ -> status $"ACTION 调用失败（{code}）。请检查参数类型和取值范围"
             Some [|0xC7uy;1uy;request[2];code;0uy|]
         | 0xC1uy when request.Length>=3 ->
             Some (writes.Handle level (transferFlags &&& 8uy<>0uy) (transferFlags &&& 2uy<>0uy) maxPdu request)
         | 0xC0uy when request.Length=7 && request[1]=2uy ->
             match readTransfer with
             | Some(id,num,data,offset) when id=request[2] && intBytes num=request[3..] -> block id (num+1) data offset
-            | _ -> Some [|0xC4uy;1uy;request[2];1uy;19uy|]
+            | _ -> status "GET 续块请求不匹配（19）。请核对调用标识和上一块的块号";Some [|0xC4uy;1uy;request[2];1uy;19uy|]
         | 0xC0uy when request.Length=13 && request[1]=1uy && request[12]=0uy ->
-            meter.WithLock(fun () -> read (u16 request 3) (Cosem.ln request[5..10]) (int request[11]))
-            |> readResponse request[2] 1uy
+            let name = Cosem.ln request[5..10]
+            let data = meter.WithLock(fun () -> read (u16 request 3) name (int request[11]))
+            if data[0]=0uy then status $"GET 已读取 {name} 属性 {request[11]}"
+            readResponse request[2] 1uy data
         | 0xC0uy when request.Length>=4 && request[1]=3uy && transferFlags &&& 2uy<>0uy ->
             try
                 let targets,finish = AttributeRequest.descriptors true request 3
                 if finish<>request.Length then raise AttributeRequest.Malformed
-                let data = meter.WithLock(fun () ->
-                    targets |> Array.map (fun a -> read a.Class a.Name a.Index) |> Array.concat)
-                readResponse request[2] 3uy (Array.append (size targets.Length) data)
-            with AttributeRequest.Malformed -> Some [|0xC4uy;1uy;request[2];1uy;12uy|]
+                let values = meter.WithLock(fun () ->
+                    targets |> Array.map (fun a -> read a.Class a.Name a.Index))
+                if Array.forall (fun (item:byte[]) -> item[0]=0uy) values then status $"GET 已读取 {targets.Length} 项"
+                readResponse request[2] 3uy (Array.append (size targets.Length) (Array.concat values))
+            with AttributeRequest.Malformed -> status "GET 列表格式错误（12）。请检查属性数量和报文长度";Some [|0xC4uy;1uy;request[2];1uy;12uy|]
         | _ -> Some (hex "D80102")
 
     let encrypted (m:Master) (packet:byte[]) =
@@ -194,7 +207,7 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
                 connected <- false
                 resetTransfers()
                 challenge <- None
-                status "已释放"
+                status "已断开关联"
                 Some (hex "6303800100")
             | _ when protectedMode -> encrypted master.Value request
             | _ -> service request

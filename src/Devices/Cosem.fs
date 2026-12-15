@@ -47,11 +47,11 @@ module Cosem =
     let describe (meter:Meter) =
         all meter |> Array.choose (fun m ->
             match resolve meter m with
-            | Error msg when m.Class=8 -> Some ("Clock · "+msg)
-            | Ok v when m.Class=8 -> Some $"{m.Ln}   Clock   {v}"
+            | Error msg when m.Class=8 -> Some $"{m.Ln}   电表时钟不可用 · {msg}"
+            | Ok v when m.Class=8 -> Some $"{m.Ln}   电表时钟 Clock   {v}"
             | Error _ when common m && (meter.Find m.Source).IsNone -> None
-            | Error msg -> Some $"{m.Ln}   {m.Label}   {m.Source} / 字段 {m.Field+1}   失效 · {msg}"
-            | Ok _ when m.Class=15 -> Some $"{m.Ln}   当前关联 · Association LN"
+            | Error msg -> Some $"{m.Ln}   {m.Label}   标识 {m.Source} 的字段 {m.Field+1} 不可用 · {msg}"
+            | Ok _ when m.Class=15 -> Some $"{m.Ln}   对象目录 · Association LN"
             | Ok _ when m.Source="" -> Some $"{m.Ln}   表号 · Data   {meter.Options.Address}"
             | Ok v ->
                 let unit = Obis.unitName m.Unit
@@ -66,7 +66,7 @@ module Cosem =
                       for op in meter.Options.Iec.Methods do
                         if op.Source=m.Source && op.Field=m.Field then $"{op.Ln} 方法 {op.Number}" ]
                 let shared = if aliases.IsEmpty then "" else " · 共用字段："+String.concat "、" aliases
-                Some $"{m.Ln}   {m.Label}   {m.Source} / 字段 {m.Field+1}   {display}   {m.Kind} → {kind}{shared}")
+                Some $"{m.Ln}   {m.Label}   {display}   ·   标识 {m.Source} 的字段 {m.Field+1}（{m.Kind}）   ·   {kind}{shared}")
         |> String.concat Environment.NewLine
 
     let attributes (m:Mapping) = if m.Class=3 then [1;2;3] else [1;2]

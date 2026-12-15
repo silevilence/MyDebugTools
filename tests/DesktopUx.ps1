@@ -33,7 +33,7 @@ function Initialize-UxCapture {
         $graphics = [Drawing.Graphics]::FromImage($bitmap)
         $dc = $graphics.GetHdc()
         try {
-            if (![MyDebugTools.Tests.UxWindow]::PrintWindow($appProcess.MainWindowHandle,$dc,2)) {throw 'Cannot capture test window'}
+            if (![MyDebugTools.Tests.UxWindow]::PrintWindow($window.Current.NativeWindowHandle,$dc,3)) {throw 'Cannot capture test window'}
         } finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
         try { $bitmap.Save((Join-Path $evidence "$name.png"),[Drawing.Imaging.ImageFormat]::Png) } finally { $bitmap.Dispose() }
     }

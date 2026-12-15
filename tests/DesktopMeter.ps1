@@ -26,19 +26,80 @@ function Check-Meter {
     Invoke-Control '放大面板'
     $meta = Result (Send-Tool 'get_interface' @{id='devices'}) | ConvertFrom-Json
     if ('meterProtocol' -notin $meta.points.kind) {throw 'Missing meter protocol extension'}
-    Invoke-Control '电表设置'
+    $meterOwner = $window
+    function Open-MeterSettings {
+        Invoke-Control '电表设置'
+        $owner = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$appProcess.Id)
+        for ($i=0; $i -lt 50; $i++) {
+            $child = Find-Element '电表设置' ([Windows.Automation.ControlType]::Window)
+            if ($child) { $script:window = $child; return }
+            foreach ($dialog in [Windows.Automation.AutomationElement]::RootElement.FindAll(2,$owner)) {
+                if ($dialog.Current.Name -eq '电表设置') {
+                    $script:window = $dialog
+                    return
+                }
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($appProcess.HasExited) {throw $appProcess.StandardError.ReadToEnd()}
+        Snapshot 'meter-failure'
+        throw 'Meter settings did not open'
+    }
+    function Close-MeterSettings($action='应用设置') {
+        Invoke-Control $action
+        $script:window = $meterOwner
+        for ($i=0; $i -lt 40 -and !$window.Current.IsEnabled; $i++) { Start-Sleep -Milliseconds 100 }
+        if (!$window.Current.IsEnabled) {throw "Meter settings did not close after $action"}
+    }
+    function Select-MeterTab($title) {
+        (Wait-Element $title ([Windows.Automation.ControlType]::TabItem)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
+    function Select-MeterItem($title,$item) {
+        $combo = Wait-Element $title ([Windows.Automation.ControlType]::ComboBox)
+        $pattern = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $pattern.Expand()
+        (Wait-Element $item ([Windows.Automation.ControlType]::ListItem)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $pattern.Collapse()
+    }
+    Open-MeterSettings
     [void](Wait-Element '通信协议（可多选）' $label)
     function Switch-MeterProtocol($name) {
         (Wait-Element $name $checkbox).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     }
-    Switch-MeterProtocol 'IEC 62056-46（HDLC）'
-    Switch-MeterProtocol 'IEC 62056-47（Wrapper）'
-    Switch-MeterProtocol 'DL/T 645-2007'
     [void](Wait-Element '写入时校验密码' $checkbox)
     [void](Wait-Element '接受带 FE 前缀的报文' $checkbox)
-    Snapshot 'meter-settings'
+    Switch-MeterProtocol 'DL/T 645-2007'
     Invoke-Control '应用设置'
+    [void](Wait-Element '请至少选择一种可用的通信协议。' $label)
+    Switch-MeterProtocol 'IEC 62056-46（HDLC）'
+    Switch-MeterProtocol 'IEC 62056-47（Wrapper）'
+    if (Find-Element '写入时校验密码' $checkbox) {throw 'Unexpected 645 options'}
+    [void](Wait-Element '点“应用设置”保存所有页面的修改。' $label)
+    Snapshot 'meter-settings'
+    Select-MeterTab '主站登录'
+    (Wait-Element '主站地址' $edit).GetCurrentPattern($value).SetValue('17')
+    Select-MeterItem '主站' '新增主站'
+    [void](Wait-Element '本项有修改。请先点“保留并新增”或“还原本项”，再切换。' $label)
+    Select-MeterTab '基本设置'
+    Close-MeterSettings
     [void](Wait-Element '已应用电表设置' $label)
+    Open-MeterSettings
+    Select-MeterTab '主站登录'
+    $address = (Wait-Element '主站地址' $edit).GetCurrentPattern($value)
+    if ($address.Current.Value -ne '17') {throw 'Master was not applied'}
+    $address.SetValue('16')
+    Invoke-Control '保留并新增'
+    (Wait-Element '主站地址' $edit).GetCurrentPattern($value).SetValue('16')
+    Select-MeterTab '读写权限'
+    Invoke-Control '应用设置'
+    [void](Wait-Element '请填写 1 至 65535 的主站地址，每个地址只能添加一次。' $label)
+    Snapshot 'meter-validation'
+    Invoke-Control '还原本项'
+    Close-MeterSettings
+    Open-MeterSettings
+    Select-MeterTab '主站登录'
+    Invoke-Control '移除本项'
+    Close-MeterSettings '取消'
     Invoke-Control '添加到标识表'
     [void](Wait-Element '请输入 8 位十六进制数据标识，例如 00000000。' $label)
     (Wait-Element '数据标识' $edit).GetCurrentPattern($value).SetValue('00000000')
@@ -52,8 +113,40 @@ function Check-Meter {
     (Wait-Element '字段值 1' $edit).GetCurrentPattern($value).SetValue('12.34')
     Invoke-Control '添加到标识表'
     [void](Wait-Element '共 2 个标识' $label)
+    Open-MeterSettings
+    Select-MeterTab '主站登录'
+    if ((Wait-Element '主站地址' $edit).GetCurrentPattern($value).Current.Value -ne '16') {throw 'Cancelled change was saved'}
+    Select-MeterItem '登录认证' 'HLS-GMAC'
+    [void](Wait-Element '主站系统标题' $edit)
+    Snapshot 'meter-auth'
+    Invoke-Control '还原本项'
+    Select-MeterTab '读写权限'
+    Select-MeterItem '从目录选择 OBIS' '1.0.1.8.0.255 · 当前正向有功总电能'
+    if ((Wait-Element '权限目标 OBIS' $edit).GetCurrentPattern($value).Current.Value -ne '1.0.1.8.0.255') {throw 'Incorrect permission target'}
+    Select-MeterItem 'SET 权限' '仅 HLS'
+    Snapshot 'meter-rights'
+    Select-MeterTab '方法调用'
+    Select-MeterItem '执行的操作' '调整时钟（Clock 6）'
+    Select-MeterItem 'ACTION 权限' '仅 HLS'
+    Snapshot 'meter-method'
+    Select-MeterTab 'OBIS 映射'
+    (Wait-Element 'OBIS 逻辑名' $edit).GetCurrentPattern($value).SetValue('1.0.99.1.0.255')
+    (Wait-Element '对象名称' $edit).GetCurrentPattern($value).SetValue('测试读数')
+    Select-MeterItem '标识与字段' '00000000  当前组合有功总电能  ·  字段 1  BCD4.2'
+    Snapshot 'meter-mapping'
+    Close-MeterSettings
+    Invoke-Control 'OBIS 目录'
+    [void](Wait-Element '返回标识表' $button)
+    Snapshot 'meter-directory'
+    Invoke-Control '返回标识表'
     (Wait-DevicePower '开启' '电表 A').Toggle()
     [void](Wait-DevicePower '关闭' '电表 A')
+    Open-MeterSettings
+    [void](Wait-Element '设备正在运行。要修改设置，请先关闭设备。' $label)
+    Select-MeterTab '主站登录'
+    [void](Wait-Element '主站' ([Windows.Automation.ControlType]::ComboBox))
+    if (Find-Element '移除本项' $button) {throw 'Editable master while running'}
+    Close-MeterSettings '关闭'
     $aarq = '000100100001001F601DA109060760857405080101BE10040E01000000065F1F0400621E5DFFFF'
     $aare = '000100010010002B6129A109060760857405080101A203020100A305A103020100BE10040E0800065F1F0400001A1910000007'
     $get = '000100100001000DC001C100030100010800FF0200'
@@ -65,9 +158,9 @@ function Check-Meter {
     Exchange-Meter $get '0001000100100009C401C10005000004D3'
     (Wait-DevicePower '关闭' '电表 A').Toggle()
     [void](Wait-DevicePower '开启' '电表 A')
-    Invoke-Control '电表设置'
+    Open-MeterSettings
     Switch-MeterProtocol 'DL/T 645-2007'
-    Invoke-Control '应用设置'
+    Close-MeterSettings
     Invoke-Control '删除标识 00010000'
     Invoke-Control '确认删除'
     Invoke-Control '查看曲线 00000000'
@@ -104,10 +197,10 @@ function Check-Meter {
         if ($round -gt 1) { Choose '关闭模拟设备并切换' '电表 A' '关闭设备并切换' }
         [void](Result $pending)
         if ($round -eq 1) {
-            Invoke-Control '电表设置'
+            Open-MeterSettings
             [void](Wait-Element '通信协议（可多选）' $label)
             (Wait-Element '总电能查询示例' $checkbox).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
-            Invoke-Control '应用设置'
+            Close-MeterSettings
             [void](Wait-Element '已应用电表设置' $label)
         }
         (Wait-DevicePower '开启' '电表 A').Toggle()
@@ -141,6 +234,7 @@ function Check-Meter {
     if ($saved.Count -ne 3) { throw 'Expected original, copy and import' }
     foreach ($device in $saved) {
         $meter = $device.'Settings:devices.meter' | ConvertFrom-Json
+        if ($meter.Options.Iec.Mappings[0].Label -ne '测试读数' -or $meter.Options.Iec.Rules[0].Write -ne 3 -or $meter.Options.Iec.Methods[0].Number -ne 6) { throw 'Lost mapping, permission or method' }
         if ('iec46' -notin $meter.Options.Enabled -or 'iec47' -notin $meter.Options.Enabled) { throw 'Lost IEC selection' }
     }
     Open-Workbench

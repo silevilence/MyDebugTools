@@ -62,9 +62,13 @@ module Config =
             range "Gap" "分帧间隔" Int32.MaxValue
             range "Baud" "波特率" Int32.MaxValue
             number "数据位" 5 8 (get "Bits") |> ignore
-            Enum.Parse<Parity>(get "Parity") |> ignore
-            Enum.Parse<StopBits>(get "Stop") |> ignore
-            Enum.Parse<Handshake>(get "Flow") |> ignore
+            let check key caption parse =
+                try parse (get key) |> ignore
+                with
+                | :? ArgumentException | :? OverflowException -> invalidOp $"请重新选择串口的{caption}。"
+            check "Parity" "校验位" (fun s -> Enum.Parse<Parity>(s:string))
+            check "Stop" "停止位" (fun s -> Enum.Parse<StopBits>(s:string))
+            check "Flow" "流控方式" (fun s -> Enum.Parse<Handshake>(s:string))
         | "TCP Server" ->
             endpoint "监听" (get "ListenIP") (get "ListenPort") |> ignore
             range "Limit" "最大连接数" 65535

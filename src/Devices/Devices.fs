@@ -152,7 +152,10 @@ type Device(data: Settings, save: unit -> unit, check: Binding -> unit, availabl
         match get "Mode" with
         | "TCP Server" -> "监听 " + get "ListenIP" + ":" + get "ListenPort"
         | "TCP Client" -> "连接 " + get "Host" + ":" + get "RemotePort"
-        | "串口" -> get "Port" + " · " + get "Baud"
+        | "串口" ->
+            let port = get "Port"
+            let name = if String.IsNullOrWhiteSpace port then "未选择串口" else port
+            name + " · " + get "Baud" + " 波特"
         | _ -> get "Mode" + " " + get "UdpAddress" + ":" + get "UdpPort"
     member _.Get key = get key
     member _.Set(key,value) =
@@ -282,11 +285,14 @@ type Fleet(path: string, ?protocols:unit -> SimulationProtocol array, ?owner:str
         JsonSerializer.Serialize({Version=1; Devices=snapshots},JsonSerializerOptions(WriteIndented=true))
 
     member _.Preview(json:string) =
-        let file = JsonSerializer.Deserialize<DeviceFile> json
-        if isNull (box file) || file.Version<>1 || isNull file.Devices then invalidOp "设置文件格式或版本不支持"
+        let file =
+            try JsonSerializer.Deserialize<DeviceFile> json
+            with :? JsonException -> invalidOp "无法读取设备设置，请检查 JSON 格式或重新导出文件。"
+        if isNull (box file) || file.Version<>1 || isNull file.Devices then
+            invalidOp "请选择用“导出设置”保存的设备文件。单独的标识表请在电表面板中导入。"
         let used = HashSet<string>(devices |> Seq.map _.Name,StringComparer.OrdinalIgnoreCase)
         file.Devices |> Array.map (fun data ->
-            if isNull data || data.Values |> Seq.exists isNull then invalidOp "设备设置不能为 null"
+            if isNull data || data.Values |> Seq.exists isNull then invalidOp "文件中有空白设备或缺失的设置值，请检查后再导入。"
             let get = Config.get data
             let original = get "Name"
             let mutable name = original

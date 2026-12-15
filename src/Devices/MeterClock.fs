@@ -15,8 +15,8 @@ module MeterClock =
             let text = "20"+ymd[..5]+t.Values[0].PadLeft(6,'0')
             match DateTime.TryParseExact(text,"yyyyMMddHHmmss",CultureInfo.InvariantCulture,DateTimeStyles.None) with
             | true,dt when int ymd[6..]<=7 -> Ok dt
-            | _ -> Error "日期或时间非法，请检查 YYMMDDWW 和 hhmmss。"
-        | _ -> Error "时钟需要日期及周次 04000101（BCD4.0）和时间 04000102（BCD3.0）。"
+            | _ -> Error "请检查日期和时间。日期填年月日和星期，时间填时分秒，每项各占两位。"
+        | _ -> Error "请在标识表中添加日期及周次 04000101（BCD4.0）和时间 04000102（BCD3.0）。"
 
     let update (dt:DateTime) (r:Reading) =
         let value =

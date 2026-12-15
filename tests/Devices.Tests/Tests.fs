@@ -269,7 +269,8 @@ let ``导入预览不覆盖重名设备，保留缺失协议的原始设置`` ()
     Assert.False copy.Running
     Assert.NotEqual<string>(d.Id,copy.Id)
     Assert.Equal("v8:77",copy.Get "Settings:missing")
-    Assert.ThrowsAny<Exception>(fun () -> page.Preview("broken") |> ignore) |> ignore
+    let invalid = Assert.Throws<InvalidOperationException>(fun () -> page.Preview("broken") |> ignore)
+    Assert.Contains("请检查 JSON 格式",invalid.Message)
     Assert.Equal(2,page.Devices.Length)
 
 [<Fact>]

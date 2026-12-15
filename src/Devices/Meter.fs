@@ -234,7 +234,7 @@ type Meter(settings:ProtocolSettings,?now:unit -> int64) =
     member _.Set row = lock gate (fun () -> put (Values.normalize row))
     member _.Remove id =
         lock gate (fun () ->
-            if running() && MeterClock.isPart id then invalidOp "请先关闭自动走时。"
+            if running() && MeterClock.isPart id then invalidOp "请先在“电表设置”中取消勾选“自动走时”，再删除日期或时间。"
             if rows.Remove id then
                 validateWatch()
                 revision <- revision+1L

@@ -74,13 +74,17 @@ let isolatedAndIdempotent () =
     m.Watch("00010000",0)
     let a,b = session m,session m
     Assert.Equal("C502C100000001",a first)
+    Assert.Contains("尚未写入",m.Diagnostic)
     Assert.Equal("C501C112",b more)
+    Assert.Contains("从首块重发",m.Diagnostic)
     Assert.Equal("C501C212",a (more.Replace("C103C1","C103C2")))
     Assert.Equal("C503C11300000003",a last)
+    Assert.Contains("请发送第 2 块",m.Diagnostic)
     Assert.Equal("C502C100000002",a more)
     Assert.Equal("C502C100000002",a more)
     Assert.Equal("12.34",read m)
     Assert.Equal("C503C10000000003",a last)
+    Assert.Contains("已写入 1 项",m.Diagnostic)
     Assert.Equal("12.35",read m)
     let _,_,points = m.Trace().Value
     Assert.Equal(3,points.Length)
@@ -140,6 +144,9 @@ let lists () =
     Assert.Equal("C505C1020000",run ("C104C1"+targets+"0205000004D2050000089A"))
     Assert.Equal("12.34",read m)
     Assert.Equal("220.2",(m.Find "02010100").Value.Values[0])
+    Assert.Equal("C505C1020003",run ("C104C1"+targets.Replace("200700FF0200","200700FF0100")+payload))
+    Assert.Contains("已写入 1/2 项，第 2 项",m.Diagnostic)
+    Assert.Contains("写入权限",m.Diagnostic)
 
 let references (items:Objects.GXDLMSObject list) =
     Collections.Generic.List<_>(items |> List.map (fun item -> Collections.Generic.KeyValuePair(item,2)))

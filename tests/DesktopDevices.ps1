@@ -82,6 +82,20 @@ function Check-DeviceRestart {
     $probe.Dispose()
     Invoke-Control '启用并打开模拟设备'
     Invoke-Control '新建设备'
+    function Select-ConnectionMode($mode) {
+        $box = Wait-Element '通信方式' ([Windows.Automation.ControlType]::ComboBox)
+        $box.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Wait-Element $mode ([Windows.Automation.ControlType]::ListItem)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
+    Select-ConnectionMode 'TCP 服务端'
+    [void](Wait-Element '监听端口' $edit)
+    Select-ConnectionMode 'TCP 客户端'
+    [void](Wait-Element '远端主机' $edit)
+    Select-ConnectionMode '串口'
+    [void](Wait-Element '停止位' ([Windows.Automation.ControlType]::ComboBox))
+    [void](Wait-Element '未选择串口 · 9600 波特' $label)
+    Snapshot 'devices-serial'
+    Select-ConnectionMode 'UDP'
     (Wait-Element '设备名称' $edit).GetCurrentPattern($value).SetValue('重启试验')
     (Wait-Element '本地端口' $edit).GetCurrentPattern($value).SetValue([string]$endpoint.Port)
     Start-Sleep -Milliseconds 300
@@ -91,11 +105,11 @@ function Check-DeviceRestart {
     try {
         [void]$peer.Send([byte[]]@(0,255),2,$endpoint)
         if ($peer.Client.Poll(250000,[Net.Sockets.SelectMode]::SelectRead)) { throw 'Unexpected UDP reply' }
-        [void](Wait-Element '1/2000 条 · 已淘汰 0' $label)
+        [void](Wait-Element '1/2000 条 · 已移除旧记录 0 条' $label)
         Invoke-Control '暂停跟随'
-        Invoke-Control '切换文本'
+        Invoke-Control '显示文本'
         [void](Wait-Element '恢复跟随' $button)
-        Invoke-Control '切换 HEX'
+        Invoke-Control '显示十六进制'
         Invoke-Control '恢复跟随'
         Snapshot 'devices'
         Resize-TestWindow 680 530
@@ -117,7 +131,7 @@ function Check-DeviceRestart {
         [void](Wait-DevicePower '开启' '重启试验')
         if ((Wait-Element '设备名称' $edit).GetCurrentPattern($value).Current.Value -ne '重启试验') {throw 'Device name lost'}
         if ((Wait-Element '本地端口' $edit).GetCurrentPattern($value).Current.Value -ne $endpoint.Port) {throw 'Port lost'}
-        [void](Wait-Element '0/2000 条 · 已淘汰 0' $label)
+        [void](Wait-Element '0/2000 条 · 已移除旧记录 0 条' $label)
         $free = [Net.Sockets.UdpClient]::new($endpoint)
         $free.Dispose()
         'PASS desktop create, receive only, log display, narrow window, copy, delete, restart closed'

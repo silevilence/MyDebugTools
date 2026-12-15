@@ -22,16 +22,16 @@ type LogView(d:Device,report,toggleLogs) =
     let mutable last = -1L
     let mutable text = false
     let mutable follow = true
-    let display = Button(Content="切换文本")
+    let display = Button(Content="显示文本")
     let pause = Button(Content="暂停跟随")
-    let warning = "原始日志可能含明文密码，导出和分享前请脱敏。"
+    let warning = "日志可能包含明文密码，分享前请删除敏感内容。"
     let export = button "导出日志" (fun () ->
         if d.Get "Protocol"=ElectricMeter.id then report warning
         saveFile view "device-log.txt" d.ExportLog report |> ignore)
     let clear = button "清空日志" d.ClearLog
     let collapse = button "收起日志" toggleLogs
     let commands = row [display;pause;export;clear]
-    let risk = TextBlock(Text=warning)
+    let risk = TextBlock(Text=warning,TextWrapping=TextWrapping.Wrap,FontSize=12.)
     let panel =
         collapse.FontSize <- 12.
         collapse.Padding <- Thickness(6.,3.)
@@ -53,14 +53,14 @@ type LogView(d:Device,report,toggleLogs) =
             while rows.Count > entries.Length-added do rows.RemoveAt 0
             for i = rows.Count to entries.Length-1 do rows.Add(entries[i].Format text)
             last <- revision
-            count.Text <- $"{rows.Count}/2000 条 · 已淘汰 {dropped}"
+            count.Text <- $"{rows.Count}/2000 条 · 已移除旧记录 {dropped} 条"
             if follow && rows.Count>0 then view.ScrollIntoView(rows.Count-1)
     do
         AutomationProperties.SetName(view,"设备日志")
         ScrollViewer.SetHorizontalScrollBarVisibility(view,Primitives.ScrollBarVisibility.Auto)
         display.Click.Add(fun _ ->
             text <- not text
-            display.Content <- if text then "切换 HEX" else "切换文本"
+            display.Content <- if text then "显示十六进制" else "显示文本"
             last <- -1L
             update())
         pause.Click.Add(fun _ ->
@@ -88,7 +88,7 @@ type DevicePage(fleet: Fleet) =
     let logViews = Collections.Generic.Dictionary<Device,LogView>()
     let list = StackPanel(Spacing=6.)
     let body = Grid(ColumnDefinitions=ColumnDefinitions("250,6,*"))
-    let split = Grid(RowDefinitions=RowDefinitions("*,6,158"))
+    let split = Grid(RowDefinitions=RowDefinitions("*,6,158"),Margin=Thickness(8.,0.,0.,0.))
     let editor = ContentControl(HorizontalContentAlignment=HorizontalAlignment.Stretch, VerticalContentAlignment=VerticalAlignment.Stretch)
     let vertical = GridSplitter(Width=6., ResizeDirection=GridResizeDirection.Columns)
     let horizontal = GridSplitter(Height=6., ResizeDirection=GridResizeDirection.Rows)
@@ -104,6 +104,7 @@ type DevicePage(fleet: Fleet) =
         logs.Height <- if folded then GridLength.Auto else previousHeight
         for view in logViews.Values do view.Collapse folded
     let expand enabled =
+        split.Margin <- if enabled then Thickness 0. else Thickness(8.,0.,0.,0.)
         Grid.SetColumn(split, if enabled then 0 else 2)
         Grid.SetColumnSpan(split, if enabled then 3 else 1)
         Grid.SetRowSpan(editor, if enabled then 3 else 1)
@@ -206,11 +207,31 @@ type DevicePage(fleet: Fleet) =
     and show (d:Device) =
         let input key label = field label (d.Get key) (fun v ->
             if v <> d.Get key then attempt (fun () -> d.Set(key,v)))
+        let displayName key value =
+            match key,value with
+            | "Mode","TCP Server" -> "TCP 服务端"
+            | "Mode","TCP Client" -> "TCP 客户端"
+            | "Stop","One" -> "1"
+            | "Stop","OnePointFive" -> "1.5"
+            | "Stop","Two" -> "2"
+            | ("Parity" | "Flow"),"None" -> "无"
+            | "Parity","Even" -> "偶校验"
+            | "Parity","Odd" -> "奇校验"
+            | "Parity","Mark" -> "固定为 1（Mark）"
+            | "Parity","Space" -> "固定为 0（Space）"
+            | "Flow","RequestToSend" -> "硬件流控（RTS/CTS）"
+            | "Flow","XOnXOff" -> "软件流控（XON/XOFF）"
+            | "Flow","RequestToSendXOnXOff" -> "同时使用 RTS/CTS 和 XON/XOFF"
+            | _ -> value
         let choose key label options =
             let values = Seq.toArray options
-            let box = ComboBox(ItemsSource=values,MinWidth=120.)
+            let box = ComboBox(ItemsSource=Array.map (displayName key) values,MinWidth=120.)
             box.SelectedIndex <- values |> Array.tryFindIndex ((=) (d.Get key)) |> Option.defaultValue -1
-            box.PlaceholderText <- d.Get key
+            box.PlaceholderText <-
+                match key,d.Get key with
+                | "Port","" -> if values.Length=0 then "未找到串口" else "请选择串口"
+                | "Port",port when box.SelectedIndex<0 -> port+"（未连接）"
+                | _,value -> displayName key value
             AutomationProperties.SetName(box,label)
             box.SelectionChanged.Add(fun _ ->
                 if box.SelectedIndex>=0 && d.Get key <> values[box.SelectedIndex] then
@@ -270,6 +291,7 @@ type DevicePage(fleet: Fleet) =
             fieldError
             row [TextBlock(Text="模拟协议",VerticalAlignment=VerticalAlignment.Center);picker] ]
         let configure = Button(Content="通信与协议")
+        let runningHint = TextBlock(Text="要修改通信方式或协议，请先关闭设备。",TextWrapping=TextWrapping.Wrap,Margin=Thickness(0.,0.,0.,8.))
         let enlarge = Button(Content="放大面板")
         let power,refreshPower = toggle d
         let content = ScrollViewer()
@@ -347,15 +369,16 @@ type DevicePage(fleet: Fleet) =
                 let peers = d.Peers
                 connections.Text <- $"当前连接 {peers.Length}   " + (peers |> Array.map _.Address |> String.concat "   ·   ")
             if not d.Running then validate()
+            runningHint.IsVisible <- d.Running && fields.IsVisible
             fields.IsEnabled <- not d.Running
             refreshPower()
             log.Update()
         refresh()
         let header = row [state;power;configure;enlarge;copy;remove]
-        let form = Grid(RowDefinitions=RowDefinitions("Auto,Auto,*"))
+        let form = Grid(RowDefinitions=RowDefinitions("Auto,Auto,Auto,*"))
         connections.Margin <- Thickness(0.,0.,0.,6.)
         fields.Margin <- Thickness(0.,0.,0.,6.)
-        for control in [connections :> Control;fields;protocolPanel] do
+        for control in [connections :> Control;runningHint;fields;protocolPanel] do
             Grid.SetRow(control,form.Children.Count)
             form.Children.Add control
         content.Content <- form
@@ -395,6 +418,7 @@ type DevicePage(fleet: Fleet) =
                 use reader = new StreamReader(stream)
                 let! json = reader.ReadToEndAsync()
                 let preview = fleet.Preview json
+                if preview.Length=0 then invalidOp "文件中没有设备，请选择用“导出设置”保存的文件。"
                 chooseMany "新增所选设备" (preview |> Array.map (fun item -> item.Description,item.Valid)) (fun indices ->
                     fleet.Import(indices |> Array.map (fun i -> preview[i]))
                     select (fleet.Devices |> Array.tryLast)

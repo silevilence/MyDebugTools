@@ -31,11 +31,11 @@ module Access =
     let validateMasters (masters:Master[]) =
         let ids = Collections.Generic.HashSet<int>()
         for m in masters do
-            if isNull(box m) || m.Client<1 || m.Client>65535 || not (ids.Add m.Client) then invalidOp "主站地址无效或重复。"
+            if isNull(box m) || m.Client<1 || m.Client>65535 || not (ids.Add m.Client) then invalidOp "请填写 1 至 65535 的主站地址，每个地址只能添加一次。"
             if not (List.contains m.Auth [0;1;2;6;5]) then invalidOp "主站认证方式无效。"
             if (m.Auth=6 || needsKeys m) && (not (validHex 8 m.Caller && validHex 8 m.Responder) ||
                             String.Equals(m.Caller,m.Responder,StringComparison.OrdinalIgnoreCase)) then
-                invalidOp "主站与电表系统标题应各为 8 字节且互不相同。"
+                invalidOp "请为主站和电表填写不同的系统标题，各填 16 位十六进制数。"
     let missing m =
         let keyMissing key = (unlock key |> Option.map Array.length)<>Some 16
         (needsKeys m && (keyMissing m.BlockKey || keyMissing m.AuthKey)) ||

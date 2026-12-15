@@ -80,8 +80,8 @@ module Obis =
             else
                 if op.Ln=serial || op.Ln=directory || String.IsNullOrWhiteSpace op.Label ||
                    Values.identifier op.Source<>op.Source || op.Field<0 || op.Field>=188 ||
-                   not (Array.contains op.Parameter parameters) then invalidOp "请检查方法名称、类型和目标字段。"
+                   not (Array.contains op.Parameter parameters) then invalidOp "请填写方法名称并选择要写入的标识字段。表号和对象目录不支持赋值。"
                 Values.size op.Kind |> ignore
                 if op.Parameter="固定值" then
                     Values.normalize {Id=op.Source;Name="";Types=[|op.Kind|];Values=[|op.Constant|]} |> ignore
-                elif op.Kind.StartsWith("Hex")<>(op.Parameter="Octets") then invalidOp "原始字节参数必须和 Hex 字段配对。"
+                elif op.Kind.StartsWith("Hex")<>(op.Parameter="Octets") then invalidOp "Hex 字段请选 Octets 参数，数值字段请选 Int32 或 Float32。"
