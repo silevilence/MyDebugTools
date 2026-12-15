@@ -187,7 +187,7 @@ let mappedField () =
 let testSecret = Text.Encoding.ASCII.GetBytes "test-lls"
 let lls () =
     let m = {Client=17;Auth=1;Secret=Access.protect testSecret}
-    let iec = {initial.Options.Iec with Masters=[|Access.guest;m|];Rules=[|{Ln=Cosem.energy;Attribute=2;Read=2}|]}
+    let iec = {initial.Options.Iec with Masters=[|Access.guest;m|];Rules=[|{Ln=Cosem.energy;Attribute=2;Read=2;Write=0}|]}
     {initial with Options={initial.Options with Iec=iec}}
 
 [<Theory>]
@@ -216,3 +216,38 @@ let lowAuthentication mode =
     let g = clientFor mode
     let entries = discover g (login guest g)
     Assert.Equal(AccessMode.NoAccess,entries.FindByLN(ObjectType.Register,Cosem.energy).GetAccess 2)
+
+let writable (file:MeterFile) name =
+    let rule = {Ln=name;Attribute=2;Read=1;Write=1}
+    let iec = file.Options.Iec
+    {file with Options={file.Options with Iec={iec with Rules=Array.append iec.Rules [|rule|]}}}
+
+let setInt (c:GXDLMSSecureClient) name (value:int) =
+    let item = Objects.GXDLMSRegister(name:string)
+    item.SetDataType(2,DataType.Int32)
+    item.Value <- value
+    c.Write(item,2)
+
+[<Fact>]
+let crossProtocolWrite () =
+    use fleet = new Fleet(path())
+    let d,port = server fleet (writable custom second.Ln)
+    use a = connect port
+    use b = connect port
+    let h,w = clientFor InterfaceType.HDLC,clientFor InterfaceType.WRAPPER
+    let first,last = login a h,login b w
+    let item = Objects.GXDLMSRegister(second.Ln)
+    first (setInt h second.Ln 2212) |> ignore
+    Assert.Equal(2212,unbox<int> (last (w.Read(item,2))).Value)
+    last (setInt w second.Ln 2201) |> ignore
+    Assert.Equal(2201,unbox<int> (first (h.Read(item,2))).Value)
+    let meter = Meter(settings (d.Get "Settings:devices.meter"))
+    meter.Watch(multi.Id,1)
+    let write = Cosem.write meter 1 3 second.Ln 2
+    Assert.Equal(12uy,write (Wire.hex "0500002710"))
+    Assert.Equal(12uy,write (Wire.hex "0600000899"))
+    Assert.Equal(0uy,write (Wire.hex "050000089A"))
+    Assert.Equal(0uy,write (Wire.hex "050000089A"))
+    let row,_,samples = meter.Trace().Value
+    Assert.Equal<string>([|"7";"220.2";"ABCD"|],row.Values)
+    Assert.Equal(3,samples.Length)

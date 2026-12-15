@@ -174,6 +174,7 @@ type Meter(settings:ProtocolSettings) =
             changed())
     member _.Rows = lock gate (fun () -> rows.Values |> Seq.sortBy _.Id |> Seq.toArray)
     member _.Find id = lock gate (fun () -> find id)
+    member internal _.WithLock f = lock gate f
     member _.Set row = lock gate (fun () -> put (Values.normalize row))
     member _.Remove id =
         lock gate (fun () ->

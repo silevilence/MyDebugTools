@@ -26,8 +26,8 @@
 | [x] [03 发现常用 OBIS 对象并分块读取完整目录](issues/03-obis-directory.md) | 01 | 5–7、9、11、12 |
 | [x] [04 把自定义 OBIS 映射到指定标识字段](issues/04-custom-obis.md) | 03 | 5、6、8、9、12 |
 | [x] [05 按主站配置免密或 LLS 登录及属性读取权限](issues/05-lls-access.md) | 03 | 3–5、11、12、15 |
-| 进行中 [06 用 SET 修改指定字段并跨协议读回](issues/06-set-values.md) | 02、04、05 | 2、8、9、13、15 |
-| [07 用 ACTION 清零寄存器或执行自定义字段赋值](issues/07-register-actions.md) | 06 | 8、9、12、14、15 |
+| [x] [06 用 SET 修改指定字段并跨协议读回](issues/06-set-values.md) | 02、04、05 | 2、8、9、13、15 |
+| 进行中 [07 用 ACTION 清零寄存器或执行自定义字段赋值](issues/07-register-actions.md) | 06 | 8、9、12、14、15 |
 | [08 让 645 和 IEC 共用可走时、校时及移时的电表时钟](issues/08-meter-clock.md) | 03、05 | 9、10、12–15 |
 | [09 用传统 HLS（AES）和 HLS-SHA256 完成双向认证](issues/09-hls-aes-sha256.md) | 05 | 3、11、12、15、16 |
 | [10 用 HLS-GMAC 认证并在重连后拒绝旧报文](issues/10-hls-gmac.md) | 09 | 3、11、12、15、16 |

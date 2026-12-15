@@ -51,6 +51,7 @@ module Obis =
     let validateRules (rules:Permission[]) =
         let keys = Collections.Generic.HashSet<string*int>()
         for r in rules do
-            if isNull(box r) || not (validLn r.Ln) || r.Attribute<1 || r.Attribute>3 || r.Read<0 || r.Read>3 then
+            if isNull(box r) || not (validLn r.Ln) || r.Attribute<1 || r.Attribute>3 || r.Read<0 || r.Read>3 || r.Write<0 || r.Write>3 then
                 invalidOp "请检查 OBIS、属性编号和认证等级。"
+            if r.Write>0 && (r.Attribute<>2 || r.Ln=serial || r.Ln=directory) then invalidOp "只能写入值属性。"
             if not (keys.Add((r.Ln,r.Attribute))) then invalidOp "同一属性只能设置一次权限。"

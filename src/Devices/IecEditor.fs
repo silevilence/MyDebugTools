@@ -100,15 +100,17 @@ module IecEditor =
     let permissions (meter:Meter) report =
         let ln = input "权限目标 OBIS" 165.
         let attr = input "属性编号" 80.
+        let write = choice "SET 权限" levels
         let access = choice "GET 权限" levels
         let load item =
-            let r = defaultArg item {Ln="";Attribute=2;Read=1}
+            let r = defaultArg item {Ln="";Attribute=2;Read=1;Write=0}
             ln.Text <- r.Ln
             attr.Text <- string r.Attribute
+            write.SelectedIndex <- r.Write
             access.SelectedIndex <- r.Read
-        let capture () = {Ln=ln.Text;Attribute=number attr 1 3;Read=access.SelectedIndex}
+        let capture () = {Ln=ln.Text;Attribute=number attr 1 3;Read=access.SelectedIndex;Write=write.SelectedIndex}
         editor "属性权限" meter.Options.Iec.Rules (fun r -> $"{r.Ln} · 属性 {r.Attribute}")
-            [row [ln;attr;label "GET";access];label "1 逻辑名 · 2 值或目录 · 3 倍率单位。权限只约束 IEC，645 可单独关闭。"]
+            [row [ln;attr;label "GET";access;label "SET";write];label "1 逻辑名 · 2 值或目录 · 3 倍率单位。权限只约束 IEC，645 可单独关闭。"]
             load capture (fun others r -> Obis.validateRules (Array.append others [|r|])) report
 
     let masters (meter:Meter) report =

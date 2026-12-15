@@ -7,7 +7,7 @@ open System.Security.Cryptography
 type Master = { Client:int; Auth:int; Secret:string }
 
 [<CLIMutable>]
-type Permission = { Ln:string; Attribute:int; Read:int }
+type Permission = { Ln:string; Attribute:int; Read:int; Write:int }
 
 module Access =
     let guest = {Client=16;Auth=0;Secret=""}
@@ -27,5 +27,5 @@ module Access =
             if not (List.contains m.Auth [0;1]) then invalidOp "主站认证方式无效。"
     let missing m = m.Auth<>0 && (unlock m.Secret).IsNone
     let allowed level minimum = minimum>0 && level>=minimum
-    let threshold (rules:Permission[]) name attr =
-        rules |> Array.tryFind (fun r -> r.Ln=name && r.Attribute=attr) |> Option.map _.Read |> Option.defaultValue 1
+    let rule (rules:Permission[]) name attr =
+        rules |> Array.tryFind (fun r -> r.Ln=name && r.Attribute=attr) |> Option.defaultValue {Ln=name;Attribute=attr;Read=1;Write=0}

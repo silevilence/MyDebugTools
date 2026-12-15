@@ -57,13 +57,17 @@ module Cosem =
     let attributes m = if m.Class=3 then [1;2;3] else [1;2]
     let sequence (entries:byte[][]) = Array.concat [[|1uy|];size entries.Length;Array.concat entries]
     let canRead (meter:Meter) level m attr =
-        Access.threshold meter.Options.Iec.Rules m.Ln attr |> Access.allowed level
+        Access.allowed level (Access.rule meter.Options.Iec.Rules m.Ln attr).Read
+    let canWrite (meter:Meter) level m attr =
+        attr=2 && m.Source<>"" && Access.allowed level (Access.rule meter.Options.Iec.Rules m.Ln attr).Write
+    let rights meter level m attr =
+        (if canRead meter level m attr then 1uy else 0uy) ||| (if canWrite meter level m attr then 2uy else 0uy)
     let directory meter level =
         objects meter
-        |> Array.filter (fun m -> attributes m |> List.exists (canRead meter level m))
+        |> Array.filter (fun m -> attributes m |> List.exists (fun a -> rights meter level m a<>0uy))
         |> Array.map (fun m ->
             let attrs =
-                attributes m |> List.map (fun a -> [|2uy;3uy;15uy;byte a;22uy;(if canRead meter level m a then 1uy else 0uy);0uy|]) |> List.toArray
+                attributes m |> List.map (fun a -> [|2uy;3uy;15uy;byte a;22uy;rights meter level m a;0uy|]) |> List.toArray
             Array.concat [hex "020412";word m.Class;hex "1100";logical m;hex "0202";sequence attrs;hex "0100"])
         |> sequence
 
@@ -82,3 +86,35 @@ module Cosem =
                 | Ok v -> Ok (encode m v)
             | 3 when cls=3 -> Ok [|2uy;2uy;15uy;byte m.Scale;22uy;byte m.Unit|]
             | _ -> Error 3uy
+
+    let decode m (data:byte[]) =
+        let ci = Globalization.CultureInfo.InvariantCulture
+        let i32 () = Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,1))
+        match data[0],data.Length with
+        | 9uy,_ when m.Kind.StartsWith "Hex" -> Convert.ToHexString(data[data.Length-Values.size m.Kind..])
+        | 23uy,5 -> BitConverter.Int32BitsToSingle(i32()).ToString("R",ci)
+        | 24uy,9 -> BitConverter.Int64BitsToDouble(Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt64(data,1))).ToString("0.################",ci)
+        | (5uy | 6uy),5 ->
+            let n = if data[0]=5uy then decimal (i32()) else decimal (uint32 (i32()))
+            (n / factor m).ToString("0.################",ci)
+        | _ -> invalidOp "类型或长度不匹配"
+
+    // Validate a complete replacement, then commit only if encoding it gives the original wire value.
+    let assign (meter:Meter) m (data:byte[]) =
+        try
+            match meter.Find m.Source with
+            | Some r when Array.tryItem m.Field r.Types=Some m.Kind ->
+                let value = decode m data
+                let next = Values.normalize {r with Values=Array.updateAt m.Field value r.Values}
+                if encode m next.Values[m.Field]<>data then 12uy
+                else meter.Set next;0uy
+            | _ -> 4uy
+        with
+        | :? InvalidOperationException | :? IndexOutOfRangeException | :? OverflowException | :? FormatException -> 12uy
+
+    let write (meter:Meter) level cls name attr data =
+        meter.WithLock(fun () ->
+            match objects meter |> Array.tryFind (fun m -> m.Ln=name && m.Class=cls) with
+            | None -> 4uy
+            | Some m when not (canWrite meter level m attr) -> 3uy
+            | Some m -> assign meter m data)
