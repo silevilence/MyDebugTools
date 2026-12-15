@@ -275,7 +275,7 @@ type Fleet(path: string, ?protocols:unit -> SimulationProtocol array, ?owner:str
     member _.Protocols = available()
     member _.Export(selected:Device array) =
         let snapshots = selected |> Array.map (fun d ->
-            let values = Settings(d.Data)
+            let values = Meter.MeterConfig.portable (Settings(d.Data))
             values.Remove "Id" |> ignore
             for pair in Config.defaults do values.TryAdd(pair.Key,pair.Value) |> ignore
             values)
@@ -298,6 +298,7 @@ type Fleet(path: string, ?protocols:unit -> SimulationProtocol array, ?owner:str
                 try
                     if String.IsNullOrWhiteSpace original then invalidOp "缺少设备名称"
                     Config.validate get
+                    Meter.MeterConfig.portable data |> ignore
                     ""
                 with e -> e.Message
             let protocol =
@@ -338,7 +339,7 @@ type Fleet(path: string, ?protocols:unit -> SimulationProtocol array, ?owner:str
         save()
         device
     member this.Add name = this.Insert(name,Settings())
-    member this.Copy (d:Device) = this.Insert(d.Name+" 副本",Settings(d.Data))
+    member this.Copy (d:Device) = this.Insert(d.Name+" 副本",Meter.MeterConfig.portable (Settings(d.Data)))
     member _.Delete (d:Device) = task {
         do! d.Close()
         d.Release()

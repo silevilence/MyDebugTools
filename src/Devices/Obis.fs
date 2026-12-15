@@ -47,3 +47,10 @@ module Obis =
             if Values.identifier m.Source<>m.Source || m.Field<0 || m.Field>=188 then invalidOp "标识或字段序号无效。"
             if m.Class<>1 && m.Class<>3 || (m.Class=3 && m.Kind.StartsWith "Hex") then invalidOp "Register 只能绑定数值字段。"
             if m.Scale< -16 || m.Scale>16 || m.Unit<0 || m.Unit>255 then invalidOp "请检查倍率指数和单位编号。"
+
+    let validateRules (rules:Permission[]) =
+        let keys = Collections.Generic.HashSet<string*int>()
+        for r in rules do
+            if isNull(box r) || not (validLn r.Ln) || r.Attribute<1 || r.Attribute>3 || r.Read<0 || r.Read>3 then
+                invalidOp "请检查 OBIS、属性编号和认证等级。"
+            if not (keys.Add((r.Ln,r.Attribute))) then invalidOp "同一属性只能设置一次权限。"

@@ -7,6 +7,9 @@ open MyDebugTools.Contracts
 open Wire
 
 type Association(meter:Meter,client:int) =
+    let master = meter.Options.Iec.Masters |> Array.tryFind (fun m -> m.Client=client)
+    let mutable level = 0
+    let status message = meter.Diagnostic <- $"主站 {client} · {message}"
     let mutable connected = false
     let mutable last = Environment.TickCount64
     let mutable maxPdu = 4096
@@ -26,10 +29,23 @@ type Association(meter:Meter,client:int) =
         let reject = hex "6117A109060760857405080101A203020101A305A10302010D"
         let args = fields ((fields request)[0x60uy])
         let init = (fields args[0xBEuy])[4uy]
-        if client<>16 || args[0xA1uy]<>context || args.ContainsKey 0x8Buy ||
-           init.Length<>14 || init[..8]<>hex "01000000065F1F0400" || init[11] &&& 16uy=0uy || u16 init 12<64 then reject
+        let authenticated =
+            match master with
+            | Some m when m.Auth=0 && not (args.ContainsKey 0x8Buy || args.ContainsKey 0xACuy) -> true
+            | Some m when m.Auth=1 && Map.tryFind 0x8Buy args=Some (hex "60857405080201") ->
+                match Access.unlock m.Secret,Map.tryFind 0xACuy args with
+                | Some secret,Some supplied ->
+                    Security.Cryptography.CryptographicOperations.FixedTimeEquals(tlv 0x80uy secret,supplied)
+                | _ -> false
+            | _ -> false
+        if not authenticated || args[0xA1uy]<>context ||
+           init.Length<>14 || init[..8]<>hex "01000000065F1F0400" || init[11] &&& 16uy=0uy || u16 init 12<64 then
+            status "拒绝关联，请检查主站地址、认证方式或凭据"
+            reject
         else
             connected <- true
+            level <- master.Value.Auth+1
+            status (if level=1 then "免密已关联" else "LLS 已认证")
             let response = hex "0800065F1F040000001010000007"
             maxPdu <- min 4096 (u16 init 12)
             response[8] <- init[10] &&& 16uy
@@ -44,7 +60,7 @@ type Association(meter:Meter,client:int) =
             match request[0] with
             | 0x60uy -> Some (associate request)
             | _ when not connected -> Some (hex "D80101")
-            | 0x62uy -> connected <- false; Some (hex "6303800100")
+            | 0x62uy -> connected <- false; status "已释放"; Some (hex "6303800100")
             | 0xC0uy when request.Length=7 && request[1]=2uy ->
                 match transfer with
                 | Some(id,num,data,offset) when id=request[2] && intBytes num=request[3..] -> block id (num+1) data offset
@@ -52,11 +68,11 @@ type Association(meter:Meter,client:int) =
             | 0xC0uy when request.Length=13 && request[1]=1uy && request[12]=0uy ->
                 transfer <- None
                 let head = [|0xC4uy;1uy;request[2]|]
-                match Cosem.read meter (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) with
+                match Cosem.read meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) with
                 | Ok value when value.Length+4>maxPdu ->
                     if blocks then block request[2] 1 value 0 else Some (Array.append head [|1uy;14uy|])
                 | Ok value -> Some (Array.concat [head;[|0uy|];value])
-                | Error code -> Some (Array.append head [|1uy;code|])
+                | Error code -> status "读取被拒绝，请检查对象与权限"; Some (Array.append head [|1uy;code|])
             | _ -> Some (hex "D80102")
         with
         | :? InvalidOperationException | :? IndexOutOfRangeException | :? KeyNotFoundException -> None

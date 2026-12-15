@@ -95,3 +95,51 @@ module IecEditor =
             [row [cls;ln;name];fields;row [label "Register 倍率指数";scale;label "单位编号";unit]
              label "源值按指定单位换算。例：220.1 V 选指数 -1、单位 35，报文值为 2201。"]
             load capture validate report
+
+    let levels = [|"禁止";"免密及以上";"LLS 及以上"|]
+    let permissions (meter:Meter) report =
+        let ln = input "权限目标 OBIS" 165.
+        let attr = input "属性编号" 80.
+        let access = choice "GET 权限" levels
+        let load item =
+            let r = defaultArg item {Ln="";Attribute=2;Read=1}
+            ln.Text <- r.Ln
+            attr.Text <- string r.Attribute
+            access.SelectedIndex <- r.Read
+        let capture () = {Ln=ln.Text;Attribute=number attr 1 3;Read=access.SelectedIndex}
+        editor "属性权限" meter.Options.Iec.Rules (fun r -> $"{r.Ln} · 属性 {r.Attribute}")
+            [row [ln;attr;label "GET";access];label "1 逻辑名 · 2 值或目录 · 3 倍率单位。权限只约束 IEC，645 可单独关闭。"]
+            load capture (fun others r -> Obis.validateRules (Array.append others [|r|])) report
+
+    let masters (meter:Meter) report =
+        let id = input "主站地址" 83.
+        let modes = [|"免密";"LLS"|]
+        let mode = choice "登录认证" modes
+        let password = input "测试密码" 150.
+        password.PasswordChar <- '●'
+        let mutable current = Access.guest
+        let load item =
+            current <- defaultArg item Access.guest
+            id.Text <- string current.Client
+            mode.SelectedIndex <- current.Auth
+            password.Text <- ""
+        let capture () =
+            let client = number id 1 65535
+            let auth = mode.SelectedIndex
+            let secret =
+                if auth=0 then ""
+                elif not (String.IsNullOrEmpty password.Text) then
+                    let raw = Text.Encoding.UTF8.GetBytes password.Text
+                    if raw.Length>64 then invalidOp "请使用不超过 64 字节的测试密码。"
+                    Access.protect raw
+                elif current.Client=client && current.Auth=auth then current.Secret
+                else ""
+            let m = {Client=client;Auth=auth;Secret=secret}
+            if Access.missing m then invalidOp "请补填测试凭据。"
+            m
+        let describe m =
+            let hint = if Access.missing m then " · 缺少凭据" else ""
+            $"{m.Client} · {modes[m.Auth]}{hint}"
+        editor "主站" meter.Options.Iec.Masters describe
+            [row [id;mode;password];label "编辑时留空保留原密码。密码仅在本机保存，复制或迁移后请补填。"]
+            load capture (fun others m -> Access.validateMasters (Array.append others [|m|])) report

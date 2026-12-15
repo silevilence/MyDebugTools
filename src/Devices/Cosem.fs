@@ -56,20 +56,25 @@ module Cosem =
 
     let attributes m = if m.Class=3 then [1;2;3] else [1;2]
     let sequence (entries:byte[][]) = Array.concat [[|1uy|];size entries.Length;Array.concat entries]
-    let directory meter =
-        objects meter |> Array.map (fun m ->
+    let canRead (meter:Meter) level m attr =
+        Access.threshold meter.Options.Iec.Rules m.Ln attr |> Access.allowed level
+    let directory meter level =
+        objects meter
+        |> Array.filter (fun m -> attributes m |> List.exists (canRead meter level m))
+        |> Array.map (fun m ->
             let attrs =
-                attributes m |> List.map (fun a -> [|2uy;3uy;15uy;byte a;22uy;1uy;0uy|]) |> List.toArray
+                attributes m |> List.map (fun a -> [|2uy;3uy;15uy;byte a;22uy;(if canRead meter level m a then 1uy else 0uy);0uy|]) |> List.toArray
             Array.concat [hex "020412";word m.Class;hex "1100";logical m;hex "0202";sequence attrs;hex "0100"])
         |> sequence
 
-    let read (meter:Meter) cls name attr =
+    let read (meter:Meter) level cls name attr =
         match objects meter |> Array.tryFind (fun m -> m.Ln=name && m.Class=cls) with
         | None -> Error 4uy
+        | Some m when not (canRead meter level m attr) -> Error 3uy
         | Some m ->
             match attr with
             | 1 -> Ok (logical m)
-            | 2 when cls=15 -> Ok (directory meter)
+            | 2 when cls=15 -> Ok (directory meter level)
             | 2 when name=serial -> Ok (tlv 10uy (Text.Encoding.ASCII.GetBytes meter.Options.Address))
             | 2 ->
                 match resolve meter m with

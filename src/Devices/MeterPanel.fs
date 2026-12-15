@@ -35,6 +35,8 @@ module MeterPanel =
         let o = meter.Options
         let address = input "表号" 136. o.Address
         ToolTip.SetTip(address,"输入 1 至 12 位数字，不足 12 位时在左侧补零。")
+        let masterPanel,masters = IecEditor.masters meter report
+        let accessPanel,rules = IecEditor.permissions meter report
         let mappingPanel,mappings = IecEditor.mappings meter report
         let hdlc = input "HDLC 服务端地址" 105. (string o.Iec.Address)
         let port = input "Wrapper 服务端口" 84. (string o.Iec.Port)
@@ -78,7 +80,8 @@ module MeterPanel =
                     current |> Array.tryFind (fst >> (=) id) |> Option.map snd |> Option.defaultValue (id+"（不可用）"))
                 |> String.concat "、"
             let endian = if saved.LittleEndian then "小端" else "大端"
-            summary.Text <- $"表号 {saved.Address}   ·   {names}   ·   {endian}"
+            let missing = if saved.Iec.Masters |> Array.exists Access.missing then " · 请补填 IEC 凭据" else ""
+            summary.Text <- $"表号 {saved.Address}   ·   {names}   ·   {endian}{missing}   {meter.Diagnostic}"
         let toggle = action "电表设置" (fun () -> form.IsVisible <- not form.IsVisible)
         let apply () =
             try
@@ -86,7 +89,7 @@ module MeterPanel =
                 if not (available() |> Array.exists (fun p -> Array.contains p.Id enabled)) then invalidOp "请至少选择一种可用的通信协议。"
                 let requirePassword = verify.IsChecked.GetValueOrDefault()
                 meter.Configure {
-                    Iec={Mappings=mappings();Address=Config.number "HDLC 服务端地址" 1 268435455 hdlc.Text;Port=Config.number "Wrapper 服务端口" 1 65535 port.Text}
+                    Iec={Masters=masters();Rules=rules();Mappings=mappings();Address=Config.number "HDLC 服务端地址" 1 268435455 hdlc.Text;Port=Config.number "Wrapper 服务端口" 1 65535 port.Text}
                     Address=address.Text;LittleEndian=order.SelectedIndex=0;AllowFE=fe.IsChecked.GetValueOrDefault()
                     RequirePassword=requirePassword;Enabled=enabled
                     Password=if requirePassword then password.Text else meter.Options.Password }
@@ -100,7 +103,9 @@ module MeterPanel =
         form.Children.Add(row [protocolLabel;protocols])
         form.Children.Add(row [label "HDLC 服务端地址";hdlc;label "Wrapper 服务端口";port;label "示例  LN · 主站 16 · 免密 · 网络端口另设"])
         form.Children.Add(row [label "表号";address;label "数值字节序";order;fe])
+        form.Children.Add masterPanel
         form.Children.Add mappingPanel
+        form.Children.Add accessPanel
         form.Children.Add(row [verify;password;label "前 2 位是权限，后 6 位是密码（十六进制）";action "应用设置" apply])
         refresh()
         let scroll = ScrollViewer(Content=form,MaxHeight=280.)

@@ -174,7 +174,7 @@ let mappedField () =
     let run = login tcp c
     Assert.Equal(2201,unbox<int> (run (c.Read(Objects.GXDLMSRegister(second.Ln),2))).Value)
     let meter = Meter(settings (d.Get "Settings:devices.meter"))
-    let read () = Cosem.read meter 3 second.Ln 2
+    let read () = Cosem.read meter 1 3 second.Ln 2
     let expected = read()
     meter.Set {multi with Values=[|"8";"220.1";"ABCD"|]}
     Assert.True((expected=read()))
@@ -183,3 +183,36 @@ let mappedField () =
     meter.Set multi
     Assert.True((expected=read()))
     Assert.Throws<InvalidOperationException>(fun () -> Obis.validate [|second;second|]) |> ignore
+
+let testSecret = Text.Encoding.ASCII.GetBytes "test-lls"
+let lls () =
+    let m = {Client=17;Auth=1;Secret=Access.protect testSecret}
+    let iec = {initial.Options.Iec with Masters=[|Access.guest;m|];Rules=[|{Ln=Cosem.energy;Attribute=2;Read=2}|]}
+    {initial with Options={initial.Options with Iec=iec}}
+
+[<Theory>]
+[<InlineData(InterfaceType.WRAPPER)>]
+[<InlineData(InterfaceType.HDLC)>]
+let lowAuthentication mode =
+    use fleet = new Fleet(path())
+    let file = lls()
+    let d,port = server fleet file
+    let containsSecret (s:string) =
+        Assert.DoesNotContain(file.Options.Iec.Masters[1].Secret,s)
+        Assert.DoesNotContain("test-lls",s)
+    containsSecret (fleet.Export [|d|])
+    containsSecret ((fleet.Copy d).Get "Settings:devices.meter")
+    use tcp = connect port
+    let c = clientFor mode
+    c.ClientAddress <- 17
+    c.Authentication <- Authentication.Low
+    c.Password <- [|1uy|]
+    Assert.ThrowsAny<GXDLMSException>(fun () -> login tcp c |> ignore) |> ignore
+    c.Password <- testSecret
+    let run = login tcp c
+    let item = Objects.GXDLMSRegister(Cosem.energy)
+    Assert.Equal(1234,unbox<int> (run (c.Read(item,2))).Value)
+    use guest = connect port
+    let g = clientFor mode
+    let entries = discover g (login guest g)
+    Assert.Equal(AccessMode.NoAccess,entries.FindByLN(ObjectType.Register,Cosem.energy).GetAccess 2)

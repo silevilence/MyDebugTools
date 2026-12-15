@@ -24,7 +24,10 @@ type LogView(d:Device,report,toggleLogs) =
     let mutable follow = true
     let display = Button(Content="切换文本")
     let pause = Button(Content="暂停跟随")
-    let export = button "导出日志" (fun () -> saveFile view "device-log.txt" d.ExportLog report |> ignore)
+    let warning = "原始日志可能含明文密码，导出和分享前请脱敏。"
+    let export = button "导出日志" (fun () ->
+        if d.Get "Protocol"=ElectricMeter.id then report warning
+        saveFile view "device-log.txt" d.ExportLog report |> ignore)
     let clear = button "清空日志" d.ClearLog
     let collapse = button "收起日志" toggleLogs
     let commands = row [display;pause;export;clear]
@@ -38,7 +41,8 @@ type LogView(d:Device,report,toggleLogs) =
             b.Padding <- Thickness(6.,3.)
             b.MinHeight <- 24.
             b.Margin <- Thickness(0.,0.,5.,3.)
-        dock (row [collapse;title "设备日志";count;commands]) view
+        let risk = TextBlock(Text=warning,IsVisible=(d.Get "Protocol"=ElectricMeter.id))
+        dock (row [collapse;title "设备日志";count;commands;risk]) view
     let update () =
         let revision,dropped = d.LogVersion
         if last <> revision then

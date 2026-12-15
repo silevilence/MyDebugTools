@@ -6,9 +6,10 @@ open System.Text.Json
 open Avalonia
 open Avalonia.Threading
 open MyDebugTools.Contracts
+open MyDebugTools.Devices
 
 [<CLIMutable>]
-type IecSettings = { Port:int; Address:int; Mappings:Mapping[] }
+type IecSettings = { Port:int; Address:int; Mappings:Mapping[]; Masters:Master[]; Rules:Permission[] }
 
 [<CLIMutable>]
 type MeterOptions = {
@@ -30,7 +31,7 @@ type MeterFile = { Version:int; Options:MeterOptions; Rows:Reading[]; Watch:stri
 module MeterConfig =
     let defaults =
         {Address="000000000001";LittleEndian=true;AllowFE=true;RequirePassword=false
-         Iec={Port=1;Address=1;Mappings=[||]};Password="00000000";Enabled=[|"dlt645.2007"|]}
+         Iec={Port=1;Address=1;Mappings=[||];Masters=[|Access.guest|];Rules=[||]};Password="00000000";Enabled=[|"dlt645.2007"|]}
 
     let validate (o:MeterOptions) =
         if isNull(box o) then invalidOp "文件中缺少电表设置。"
@@ -42,7 +43,12 @@ module MeterConfig =
         if isNull o.Enabled || o.Enabled.Length=0 || Array.exists String.IsNullOrWhiteSpace o.Enabled then
             invalidOp "请至少选择一种通信协议。"
         let iec = if isNull(box o.Iec) then defaults.Iec else o.Iec
-        let iec = if isNull iec.Mappings then {iec with Mappings=[||]} else iec
+        let iec = if isNull iec.Mappings then {iec with Mappings=[||];Masters=[|Access.guest|];Rules=[||]} else iec
+        let iec =
+            {iec with Masters=(if isNull iec.Masters then defaults.Iec.Masters else iec.Masters)
+                      Rules=(if isNull iec.Rules then [||] else iec.Rules)}
+        Access.validateMasters iec.Masters
+        Obis.validateRules iec.Rules
         Obis.validate iec.Mappings
         if iec.Address<1 || iec.Address>0xFFFFFFF then invalidOp "HDLC 服务端地址应为 1 至 268435455。"
         if iec.Port<1 || iec.Port>65535 then invalidOp "Wrapper 服务端口应为 1 至 65535。"
@@ -68,6 +74,17 @@ module MeterConfig =
             if not (List.contains file.Seconds [30;60;300]) then invalidOp "曲线时长只能设为 30、60 或 300 秒。"
             {file with Options=validate file.Options}
 
+    let portable (data:Settings) =
+        let key = "Settings:devices.meter"
+        let json = Config.get data key
+        if json<>"" then
+            let file = load json
+            rows file.Rows |> ignore
+            let iec = file.Options.Iec
+            let clean = {iec with Masters=Array.map Access.withoutSecrets iec.Masters}
+            data[key] <- JsonSerializer.Serialize {file with Options={file.Options with Iec=clean}}
+        data
+
     let parseTable (json:string) =
         let table =
             try JsonSerializer.Deserialize<ValueTable> json
@@ -84,6 +101,7 @@ type Meter(settings:ProtocolSettings) =
     let mutable options = initial.Options
     let mutable watch,field,seconds = initial.Watch,initial.Field,initial.Seconds
     let mutable revision = 0L
+    let mutable diagnostic = ""
     let mutable error = ""
     let mutable pending = false
     let history = Queue<int64*string*Reading option>()
@@ -144,6 +162,7 @@ type Meter(settings:ProtocolSettings) =
              WriteValue=write little})
     member _.Running = settings.Running()
     member _.Flush() = lock gate save
+    member _.Diagnostic with get() = lock gate (fun () -> diagnostic) and set value = lock gate (fun () -> diagnostic <- value)
     member _.Error = lock gate (fun () -> error)
     member _.Revision = lock gate (fun () -> revision)
     member _.Options = lock gate (fun () -> options)
