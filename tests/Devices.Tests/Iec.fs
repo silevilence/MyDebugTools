@@ -154,6 +154,7 @@ let directory mode =
     for m in Obis.common |> Array.filter (fun m -> m.Class<>8) do
         let item = entries.FindByLN(enum<ObjectType> m.Class,m.Ln)
         Assert.NotNull item
+        Assert.Equal(0,int item.Version)
         if m.Class=3 then
             let expected = match m.Source with "02010100" -> 2201 | "02030000" -> -123456 | "00010000" -> 1234 | _ -> 0
             Assert.Equal(expected,unbox<int> (run (c.Read(item,2))).Value)
@@ -680,3 +681,55 @@ let calibrateRunningClock () =
     Assert.True((m.Clock=Ok (dt.AddSeconds 5.)))
     Assert.Equal(0uy,shift (Wire.hex "0110FFFA"))
     Assert.True((m.Clock=Ok (dt.AddSeconds -1.)))
+
+[<Fact>]
+let distinctPhaseValues () =
+    let meter = Meter(settings "")
+    let cases =
+        [ "0201",[32;52;72],1,"220.1",2201,-1,35
+          "0202",[31;51;71],1,"12.345",12345,-3,33
+          "0203",[16;36;56;76],0,"-12.3456",-123456,-1,27
+          "0204",[131;151;171;191],0,"-10.4321",-104321,-1,29
+          "0205",[9;29;49;69],0,"12.3456",123456,-1,28
+          "0206",[13;33;53;73],0,"-0.987",-987,-3,255 ]
+    for prefix,codes,first,value,raw,scale,unit in cases do
+        for index,code in List.indexed codes do
+            let id = $"{prefix}0{index+first}00"
+            let ln = $"1.0.{code}.7.0.255"
+            meter.Set (preset id value)
+            let get attr = Cosem.read meter 1 3 ln attr |> Result.defaultValue [||]
+            Assert.Equal(raw,IPAddress.NetworkToHostOrder(BitConverter.ToInt32(get 2,1)))
+            Assert.Equal<byte>([|2uy;2uy;15uy;byte scale;22uy;byte unit|],get 3)
+            meter.Set (preset id "0")
+    meter.Set (preset "02800002" "50.01")
+    let hz = Cosem.read meter 1 3 "1.0.14.7.0.255" 2 |> Result.defaultValue [||]
+    Assert.Equal(5001,IPAddress.NetworkToHostOrder(BitConverter.ToInt32(hz,1)))
+
+[<Fact>]
+let aliasRepair () =
+    use fleet = new Fleet(path())
+    let alias = {second with Ln="1.0.99.5.0.255"}
+    let file = writable custom second.Ln
+    let iec = {file.Options.Iec with Mappings=[|second;alias|]}
+    let file = {file with Options={file.Options with Iec=iec}}
+    let d,port = server fleet file
+    let check () =
+        use tcp = connect port
+        let c = clientFor InterfaceType.WRAPPER
+        let run = login tcp c
+        run (setInt c second.Ln 2203) |> ignore
+        Assert.Equal(2203,unbox<int> (run (c.Read(Objects.GXDLMSRegister(alias.Ln),2))).Value)
+    check()
+    d.Close().GetAwaiter().GetResult()
+    d.Release()
+    configure d {file with Rows=[||]}
+    d.Open()
+    use tcp = connect port
+    let c = clientFor InterfaceType.WRAPPER
+    let entries = discover c (login tcp c)
+    Assert.Null(entries.FindByLN(ObjectType.Register,alias.Ln))
+    d.Close().GetAwaiter().GetResult()
+    d.Release()
+    configure d file
+    d.Open()
+    check()
