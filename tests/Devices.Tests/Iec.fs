@@ -342,6 +342,8 @@ let highClient mode (m:Master) =
     c.Authentication <- enum<Authentication> m.Auth
     c.Password <- password
     c.Ciphering.SystemTitle <- Convert.FromHexString m.Caller
+    if m.Suite0 then c.Ciphering.Security <- Security.AuthenticationEncryption
+    c.IncreaseInvocationCounterForGMacAuthentication <- true
     if Access.needsKeys m then
         c.Ciphering.BlockCipherKey <- (Access.unlock m.BlockKey).Value
         c.Ciphering.AuthenticationKey <- (Access.unlock m.AuthKey).Value
@@ -425,3 +427,88 @@ let counterPersistence () =
     let maxed = Counters.initialize {m with FirstSend=UInt32.MaxValue}
     Assert.Equal(UInt32.MaxValue,Counters.next maxed)
     Assert.Throws<InvalidOperationException>(fun () -> Counters.next m |> ignore) |> ignore
+
+let securedFile m =
+    let rule = {Ln=Cosem.energy;Attribute=2;Read=1;Write=2}
+    let reset = {Obis.standard 3 Cosem.energy 1 with Minimum=3}
+    let iec = {catalog.Options.Iec with Masters=[|m|];Rules=[|rule|];Methods=[|reset|]}
+    {catalog with Options={catalog.Options with Iec=iec}}
+
+[<Theory>]
+[<InlineData(InterfaceType.WRAPPER,2)>]
+[<InlineData(InterfaceType.WRAPPER,5)>]
+[<InlineData(InterfaceType.WRAPPER,6)>]
+[<InlineData(InterfaceType.HDLC,2)>]
+[<InlineData(InterfaceType.HDLC,5)>]
+[<InlineData(InterfaceType.HDLC,6)>]
+let secureMatrix mode auth =
+    for suite in [false;true] do
+        let m = Counters.initialize {keyed auth with Suite0=suite}
+        use fleet = new Fleet(path())
+        let d,port = server fleet (securedFile m)
+        let mutable counter = 1u
+        for _ in 1..2 do
+            use tcp = connect port
+            let c = highClient mode m
+            c.Ciphering.InvocationCounter <- counter
+            c.MaxReceivePDUSize <- 256us
+            let run = handshake tcp c
+            let items = discover c run
+            Assert.Equal(35,items.Count)
+            let r = Objects.GXDLMSRegister(Cosem.energy)
+            run (setInt c Cosem.energy 1235) |> ignore
+            Assert.Equal(1235,unbox<int> (run (c.Read(r,2))).Value)
+            run (r.Reset c) |> ignore
+            Assert.Equal(0,unbox<int> (run (c.Read(r,2))).Value)
+            run (c.ReleaseRequest()) |> ignore
+            counter <- c.Ciphering.InvocationCounter
+        if suite then
+            Assert.True(Counters.current m true>20L)
+            Assert.True(Counters.current m false>20L)
+        if mode=InterfaceType.WRAPPER then
+            let tags = d.Logs |> Array.choose (fun e -> if e.Bytes.Length>8 then Some e.Bytes[8] else None) |> Set.ofArray
+            for tag in [0xC0uy;0xC1uy;0xC3uy;0xC4uy;0xC5uy;0xC7uy] do
+                Assert.Equal(not suite,tags.Contains tag)
+                Assert.Equal(suite,tags.Contains(tag+8uy))
+
+[<Fact>]
+let protectedClockReplay () =
+    let m = Counters.initialize {keyed 6 with Suite0=true}
+    let settings = {timed.Options.Iec with Masters=[|m|]}
+    let file = {timed with Options={timed.Options with Iec=settings}}
+    use fleet = new Fleet(path())
+    let d,port = server fleet file
+    use tcp = connect port
+    let c = highClient InterfaceType.WRAPPER m
+    let run = handshake tcp c
+    let clock = Objects.GXDLMSClock()
+    let move = clock.ShiftTime(c,3)
+    let packet = move[0]
+    let bad = Array.copy packet
+    bad[11] <- 100uy
+    let previous = Counters.current m false
+    let send (p:byte[]) =
+        tcp.GetStream().Write p
+        Assert.False(tcp.Client.Poll(75000,SelectMode.SelectRead))
+    send bad
+    let plain = Wire.hex "0001001200010010C301C100080000010000FF0601100003"
+    send plain
+    Assert.Equal(previous,Counters.current m false)
+    run move |> ignore
+    send packet
+    let read = (run (c.Read(clock,2))).Value :?> byte[]
+    Assert.Equal<byte>((MeterClock.encode (DateTime(2024,2,29,0,0,1)))[2..],read)
+    Assert.Equal(4L,d.Sent)
+
+[<Theory>]
+[<InlineData(0)>]
+[<InlineData(1)>]
+let separateProtection auth =
+    let m = Counters.initialize {keyed auth with Suite0=true}
+    use fleet = new Fleet(path())
+    let _,port = server fleet (securedFile m)
+    use tcp = connect port
+    let c = highClient InterfaceType.WRAPPER m
+    let run = login tcp c
+    let item = Objects.GXDLMSRegister(Cosem.energy)
+    Assert.Equal(1234,unbox<int> (run (c.Read(item,2))).Value)

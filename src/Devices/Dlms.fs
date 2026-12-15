@@ -9,9 +9,12 @@ open System.Security.Cryptography
 
 type Association(meter:Meter,client:int) =
     let master = meter.Options.Iec.Masters |> Array.tryFind (fun m -> m.Client=client)
+    let protectedMode = master |> Option.exists _.Suite0
     let mutable challenge : (byte[]*byte[]*int64) option = None
     let mutable level = 0
-    let status message = meter.Diagnostic <- $"主站 {client} · {message}"
+    let status message =
+        let mode = if protectedMode then "Suite 0" else "业务明文"
+        meter.Diagnostic <- $"主站 {client} · {mode} · {message}"
     let mutable connected = false
     let mutable last = Environment.TickCount64
     let mutable maxPdu = 4096
@@ -28,13 +31,23 @@ type Association(meter:Meter,client:int) =
         transfer <- None
         challenge <- None
         connected <- false
-        let context = hex "060760857405080101"
+        let context = hex (if protectedMode then "060760857405080103" else "060760857405080101")
         let reject = hex "6117A109060760857405080101A203020101A305A10302010D"
         let args = fields ((fields request)[0x60uy])
-        let init = (fields args[0xBEuy])[4uy]
+        let payload = (fields args[0xBEuy])[4uy]
+        let init =
+            if protectedMode then
+                let m = master.Value
+                if Access.missing m || args[0xA1uy]<>context || Map.tryFind 0xA6uy args<>Some (tlv 4uy (hex m.Caller)) then
+                    invalidOp "Suite 0 标题或安全配置不匹配。"
+                let counter,plain = Gcm.unprotect m payload
+                Counters.accept m counter
+                plain
+            else payload
         let authenticated =
             match master with
-            | Some m when m.Auth=0 && not (args.ContainsKey 0x8Buy || args.ContainsKey 0xACuy) -> true
+            | Some m when m.Auth=0 && not (args.ContainsKey 0xACuy) &&
+                          (not (args.ContainsKey 0x8Buy) || args[0x8Buy]=hex "60857405080200") -> true
             | Some m when m.Auth=1 && Map.tryFind 0x8Buy args=Some (hex "60857405080201") ->
                 match Access.unlock m.Secret,Map.tryFind 0xACuy args with
                 | Some secret,Some supplied ->
@@ -59,18 +72,20 @@ type Association(meter:Meter,client:int) =
                 match challenge with
                 | Some(nonce,_,_) ->
                     status "等待 HLS 双向认证"
-                    let title = if m.Auth=2 then [||] else tlv 0xA4uy (tlv 4uy (hex m.Responder))
+                    let title = if m.Auth=2 && not protectedMode then [||] else tlv 0xA4uy (tlv 4uy (hex m.Responder))
                     Array.concat [hex "A305A10302010E";title;hex "880207808907608574050802";[|byte m.Auth|];tlv 0xAAuy (tlv 0x80uy nonce)]
                 | None ->
                     level <- m.Auth+1
                     status (if level=1 then "免密已关联" else "LLS 已认证")
-                    hex "A305A103020100"
-            connected <- true
+                    if protectedMode then Array.append (hex "A305A103020100") (tlv 0xA4uy (tlv 4uy (hex m.Responder)))
+                    else hex "A305A103020100"
             let response = hex "0800065F1F040000001010000007"
-            maxPdu <- min 4096 (u16 init 12)
+            maxPdu <- min 4096 (u16 init 12) - (if protectedMode then 21 else 0)
             response[8] <- init[10] &&& 16uy
             response[9] <- init[11] &&& 0x19uy
             blocks <- response[8]<>0uy
+            let response = if protectedMode then Gcm.protect m 0x28uy (Counters.next m) response else response
+            connected <- true
             tlv 0x61uy (Array.concat [tlv 0xA1uy context;hex "A203020100";auth;tlv 0xBEuy (tlv 4uy response)])
 
     let authenticate (request:byte[]) =
@@ -91,8 +106,49 @@ type Association(meter:Meter,client:int) =
                 else Access.proof m secret peer nonce false
             connected <- true
             level <- 3
-            status "HLS 已双向认证 · 业务明文"
+            status "HLS 已双向认证"
             Some (Array.append [|0xC7uy;1uy;request[2];0uy;1uy;0uy|] (tlv 9uy proof))
+
+    let service (request:byte[]) =
+        match request[0] with
+        | 0xC3uy when challenge.IsSome && request[1]=1uy && request[3..12]=hex "000F0000280000FF0101" -> authenticate request
+        | _ when challenge.IsSome -> status "请先完成 HLS 认证";Some (hex "D80101")
+        | 0xC3uy when request.Length>=13 && request[1]=1uy ->
+            let code = Cosem.action meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[12..]
+            if code<>0uy then status $"ACTION 被拒绝 · 结果 {code}"
+            Some [|0xC7uy;1uy;request[2];code;0uy|]
+        | 0xC1uy when request.Length>=14 && request[1]=1uy && request[12]=0uy ->
+            let code = Cosem.write meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[13..]
+            if code<>0uy then status $"SET 被拒绝 · 结果 {code}"
+            Some [|0xC5uy;1uy;request[2];code|]
+        | 0xC0uy when request.Length=7 && request[1]=2uy ->
+            match transfer with
+            | Some(id,num,data,offset) when id=request[2] && intBytes num=request[3..] -> block id (num+1) data offset
+            | _ -> Some [|0xC4uy;1uy;request[2];1uy;19uy|]
+        | 0xC0uy when request.Length=13 && request[1]=1uy && request[12]=0uy ->
+            transfer <- None
+            let head = [|0xC4uy;1uy;request[2]|]
+            match Cosem.read meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) with
+            | Ok value when value.Length+4>maxPdu ->
+                if blocks then block request[2] 1 value 0 else Some (Array.append head [|1uy;14uy|])
+            | Ok value -> Some (Array.concat [head;[|0uy|];value])
+            | Error code -> status "读取被拒绝，请检查对象与权限"; Some (Array.append head [|1uy;code|])
+        | _ -> Some (hex "D80102")
+
+    let encrypted (m:Master) (packet:byte[]) =
+        let tag = packet[0]
+        if not (List.contains tag [0xC8uy;0xC9uy;0xCBuy]) then invalidOp "已启用 Suite 0，拒绝明文。"
+        let counter,plain = Gcm.unprotect m packet
+        let nested = challenge.IsSome && m.Auth=5 && plain[0]=0xC3uy && plain[3..12]=hex "000F0000280000FF0101"
+        if nested then
+            if plain.Length<>32 || Gcm.count plain[15..]>=counter then invalidOp "GMAC 与外层保护需分别递增计数。"
+        else Counters.accept m counter
+        // Persist a reply nonce before committing any business operation.
+        let reserved = if nested then None else Some(Counters.next m)
+        let answer = service plain
+        if nested && connected then Counters.accept m counter
+        let tx = reserved |> Option.defaultWith (fun () -> Counters.next m)
+        answer |> Option.map (Gcm.protect m (tag+4uy) tx)
 
     member _.Expired = Environment.TickCount64-last>60000L
     member this.Handle (request:byte[]) =
@@ -101,33 +157,14 @@ type Association(meter:Meter,client:int) =
         try
             match request[0] with
             | 0x60uy -> Some (associate request)
+            | _ when not connected && protectedMode -> None
             | _ when not connected -> Some (hex "D80101")
             | 0x62uy -> connected <- false; status "已释放"; Some (hex "6303800100")
-            | 0xC3uy when challenge.IsSome && request[1]=1uy && request[3..12]=hex "000F0000280000FF0101" -> authenticate request
-            | _ when challenge.IsSome -> status "请先完成 HLS 认证";Some (hex "D80101")
-            | 0xC3uy when request.Length>=13 && request[1]=1uy ->
-                let code = Cosem.action meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[12..]
-                if code<>0uy then status $"ACTION 被拒绝 · 结果 {code}"
-                Some [|0xC7uy;1uy;request[2];code;0uy|]
-            | 0xC1uy when request.Length>=14 && request[1]=1uy && request[12]=0uy ->
-                let code = Cosem.write meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[13..]
-                if code<>0uy then status $"SET 被拒绝 · 结果 {code}"
-                Some [|0xC5uy;1uy;request[2];code|]
-            | 0xC0uy when request.Length=7 && request[1]=2uy ->
-                match transfer with
-                | Some(id,num,data,offset) when id=request[2] && intBytes num=request[3..] -> block id (num+1) data offset
-                | _ -> Some [|0xC4uy;1uy;request[2];1uy;19uy|]
-            | 0xC0uy when request.Length=13 && request[1]=1uy && request[12]=0uy ->
-                transfer <- None
-                let head = [|0xC4uy;1uy;request[2]|]
-                match Cosem.read meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) with
-                | Ok value when value.Length+4>maxPdu ->
-                    if blocks then block request[2] 1 value 0 else Some (Array.append head [|1uy;14uy|])
-                | Ok value -> Some (Array.concat [head;[|0uy|];value])
-                | Error code -> status "读取被拒绝，请检查对象与权限"; Some (Array.append head [|1uy;code|])
-            | _ -> Some (hex "D80102")
+            | _ when protectedMode -> encrypted master.Value request
+            | _ -> service request
         with
         | :? InvalidOperationException as e -> status e.Message;None
+        | :? AuthenticationTagMismatchException -> status "Suite 0 标签校验失败";None
         | :? IO.IOException | :? UnauthorizedAccessException | :? CryptographicException | :? FormatException ->
             status "安全状态不可用，请检查密钥和计数记录";None
         | :? IndexOutOfRangeException | :? KeyNotFoundException -> status "报文格式不完整";None

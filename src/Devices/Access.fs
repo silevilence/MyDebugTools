@@ -6,7 +6,7 @@ open System.Security.Cryptography
 [<CLIMutable>]
 type Master = {
     Client:int; Auth:int; Secret:string; Caller:string; Responder:string
-    BlockKey:string; AuthKey:string; Owner:string; Registered:bool
+    BlockKey:string; AuthKey:string; Owner:string; Registered:bool; Suite0:bool
     FirstSend:uint32; FirstReceive:uint32
 }
 
@@ -16,8 +16,8 @@ type Permission = { Ln:string; Attribute:int; Read:int; Write:int }
 module Access =
     let guest =
         {Client=16;Auth=0;Secret="";Caller="";Responder="";BlockKey="";AuthKey="";Owner=""
-         FirstSend=1u;FirstReceive=0u;Registered=false}
-    let needsKeys m = m.Auth=5
+         Suite0=false;FirstSend=1u;FirstReceive=0u;Registered=false}
+    let needsKeys m = m.Auth=5 || m.Suite0
     let protect (data:byte[]) =
         ProtectedData.Protect(data,null,DataProtectionScope.CurrentUser) |> Convert.ToBase64String
     let unlock (value:string) =

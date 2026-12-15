@@ -25,3 +25,23 @@ module Gcm =
                 Counters.accept m counter
                 true
             else false
+
+    let protect m tag counter (data:byte[]) =
+        use aes = cipher m
+        let mac = Array.zeroCreate<byte> 12
+        let payload = Array.zeroCreate<byte> data.Length
+        aes.Encrypt(nonce m true counter,data,payload,mac,auth m 0x30uy)
+        tlv tag (Array.concat [[|0x30uy|];intBytes (int counter);payload;mac])
+
+    let unprotect m (packet:byte[]) =
+        let body = fields packet
+        if body.Count<>1 then invalidOp "保护报文格式错误。"
+        let data = body[packet[0]]
+        if data.Length<18 || data[0]<>0x30uy then invalidOp "需要 Suite 0 加密和认证。"
+        use aes = cipher m
+        let counter = count data
+        let plain = Array.zeroCreate<byte> (data.Length-17)
+        aes.Decrypt(nonce m false counter,data[5..data.Length-13],data[data.Length-12..],plain,auth m 0x30uy)
+        let expected = if plain[0]=1uy then 0x21uy else plain[0]+8uy
+        if expected<>packet[0] then invalidOp "服务类型不匹配。"
+        counter,plain
