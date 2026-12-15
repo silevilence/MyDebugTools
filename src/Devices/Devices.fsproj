@@ -10,6 +10,8 @@
     <Compile Include="Trend.fs" />
     <Compile Include="MeterValues.fs" />
     <Compile Include="Meter.fs" />
+    <Compile Include="Wire.fs" />
+    <Compile Include="Hdlc.fs" />
     <Compile Include="Dlms.fs" />
     <Compile Include="Dlt645.fs" />
     <Compile Include="Ui.fs" />

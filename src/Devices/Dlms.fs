@@ -4,35 +4,6 @@ open System
 open System.Collections.Generic
 open MyDebugTools.Contracts
 
-module Wire =
-    let hex (s:string) = Convert.FromHexString s
-    let word (n:int) = [|byte (n >>> 8); byte n|]
-    let u16 (data:byte[]) i = int data[i]*256 + int data[i+1]
-    let size n =
-        if n<128 then [|byte n|]
-        elif n<256 then [|129uy;byte n|]
-        else Array.append [|130uy|] (word n)
-    let tlv tag (data:byte[]) = Array.concat [[|tag|];size data.Length;data]
-
-    // ACSE uses definite BER lengths. Reject truncated and duplicate fields.
-    let fields (data:byte[]) =
-        let mutable i = 0
-        let mutable result = Map.empty
-        while i<data.Length do
-            let tag = data[i]
-            let n = int data[i+1]
-            i <- i+2
-            let length =
-                match n with
-                | 129 -> i <- i+1; int data[i-1]
-                | 130 -> i <- i+2; u16 data (i-2)
-                | _ when n<128 -> n
-                | _ -> invalidOp "无效长度"
-            if i+length>data.Length || Map.containsKey tag result then invalidOp "无效关联字段"
-            result <- Map.add tag data[i..i+length-1] result
-            i <- i+length
-        result
-
 open Wire
 
 module Cosem =
@@ -89,6 +60,7 @@ type Association(meter:Meter,client:int) =
         | :? InvalidOperationException | :? IndexOutOfRangeException | :? KeyNotFoundException -> None
 
 type Iec(meter:Meter) =
+    let hdlc = Hdlc.Server(meter,fun client -> Association(meter,client).Handle)
     let sessions = Dictionary<string*int,Association>()
     let wrapper source (input:ReadOnlyMemory<byte>) =
         let b = input.Span
@@ -114,9 +86,12 @@ type Iec(meter:Meter) =
                         session.Handle(input.Slice(8,n).ToArray())
                         |> Option.map (fun p -> Array.concat [word 1;word target;word client;word p.Length;p]))
     member _.Protocols source : MeterProtocol[] =
-        [|{Id="iec47";Title="IEC 62056-47（Wrapper）";PageId="devices";PointId="meterProtocol"
+        [|{Id="iec46";Title="IEC 62056-46（HDLC）";PageId="devices";PointId="meterProtocol"
+           MinVersion=1;MaxVersion=1;Probe=hdlc.Probe source}
+          {Id="iec47";Title="IEC 62056-47（Wrapper）";PageId="devices";PointId="meterProtocol"
            MinVersion=1;MaxVersion=1;Probe=fun _ input -> wrapper source input}|]
     member _.Trim live =
+        hdlc.Trim live
         for (source,client) as k in Seq.toArray sessions.Keys do
             if not (live source) || sessions[k].Expired then sessions.Remove k |> ignore
-    member _.Clear() = sessions.Clear()
+    member _.Clear() = sessions.Clear();hdlc.Clear()

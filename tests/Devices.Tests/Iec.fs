@@ -16,7 +16,7 @@ open Xunit
 let preset key value = {(Values.standard key).Value with Values=[|value|]}
 let initial =
     {MeterConfig.load "" with
-        Options={MeterConfig.defaults with Enabled=[|"iec47";"dlt645.2007"|]}
+        Options={MeterConfig.defaults with Enabled=[|"iec46";"iec47";"dlt645.2007"|]}
         Rows=[|preset "00000000" "99.99"; preset "00010000" "12.34"|]}
 
 let configure (d:Device) file =
@@ -53,11 +53,16 @@ let clientFor mode =
     c.InterfaceType <- mode
     c
 
+let hdlcReply tcp =
+    let h = receive tcp 3
+    Assert.Equal(126uy,h[0])
+    Array.append h (receive tcp (int (h[1] &&& 7uy)*256+int h[2]-1))
+
 let exchange (tcp:TcpClient) (c:GXDLMSSecureClient) (packets:byte[][]) =
     let reply = GXReplyData()
     let send (p:byte[]) =
         tcp.GetStream().Write p
-        let frame = wrapperReply tcp
+        let frame = if c.InterfaceType=InterfaceType.HDLC then hdlcReply tcp else wrapperReply tcp
         Assert.True(c.GetData(frame,reply,GXReplyData()),Convert.ToHexString frame)
     for p in packets do send p
     while reply.IsMoreData do send (c.ReceiverReady reply)
@@ -66,6 +71,7 @@ let exchange (tcp:TcpClient) (c:GXDLMSSecureClient) (packets:byte[][]) =
 
 let login tcp (c:GXDLMSSecureClient) =
     let run = exchange tcp c
+    if c.InterfaceType=InterfaceType.HDLC then c.ParseUAResponse((run [|c.SNRMRequest()|]).Data)
     c.ParseAAREResponse((run (c.AARQRequest())).Data)
     run
 
@@ -97,3 +103,24 @@ let guruxWrapper () =
     tcp.GetStream().Write get
     Assert.Equal(0xD8uy,(wrapperReply tcp)[8])
     wait (fun () -> d.Sent=9L)
+
+[<Fact>]
+let guruxHdlc () =
+    use fleet = new Fleet(path())
+    let _,port = server fleet initial
+    use tcp = connect port
+    let c = clientFor InterfaceType.HDLC
+    c.HdlcSettings.MaxInfoRX <- 32us
+    c.HdlcSettings.MaxInfoTX <- 32us
+    let run = login tcp c
+    let read () = (run (c.Read(Objects.GXDLMSRegister(Cosem.energy),2))).Value
+    Assert.Equal(1234,unbox<int> (read()))
+    let query = Convert.FromHexString queryAddress
+    tcp.GetStream().Write query
+    Assert.Equal(address,Convert.ToHexString(receive tcp 18))
+    let other = clientFor InterfaceType.WRAPPER
+    let wrapper = login tcp other
+    Assert.Equal(1234,unbox<int> (wrapper (other.Read(Objects.GXDLMSRegister(Cosem.energy),2))).Value)
+    Assert.Equal(1234,unbox<int> (read()))
+    run (c.ReleaseRequest()) |> ignore
+    run [|c.DisconnectRequest()|] |> ignore

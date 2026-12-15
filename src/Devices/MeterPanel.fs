@@ -35,6 +35,7 @@ module MeterPanel =
         let o = meter.Options
         let address = input "表号" 136. o.Address
         ToolTip.SetTip(address,"输入 1 至 12 位数字，不足 12 位时在左侧补零。")
+        let hdlc = input "HDLC 服务端地址" 105. (string o.Iec.Address)
         let port = input "Wrapper 服务端口" 84. (string o.Iec.Port)
         let order = choice "数值字节序" [|"小端（低字节在前）";"大端（高字节在前）"|] (if o.LittleEndian then 0 else 1)
         ToolTip.SetTip(order,"只改变每个数值的字节顺序，不影响表号、数据标识和字段顺序。")
@@ -84,7 +85,7 @@ module MeterPanel =
                 if not (available() |> Array.exists (fun p -> Array.contains p.Id enabled)) then invalidOp "请至少选择一种可用的通信协议。"
                 let requirePassword = verify.IsChecked.GetValueOrDefault()
                 meter.Configure {
-                    Iec={o.Iec with Port=Config.number "Wrapper 服务端口" 1 65535 port.Text}
+                    Iec={Address=Config.number "HDLC 服务端地址" 1 268435455 hdlc.Text;Port=Config.number "Wrapper 服务端口" 1 65535 port.Text}
                     Address=address.Text;LittleEndian=order.SelectedIndex=0;AllowFE=fe.IsChecked.GetValueOrDefault()
                     RequirePassword=requirePassword;Enabled=enabled
                     Password=if requirePassword then password.Text else meter.Options.Password }
@@ -96,7 +97,7 @@ module MeterPanel =
             with e -> report e.Message
         form.Children.Add(locked)
         form.Children.Add(row [protocolLabel;protocols])
-        form.Children.Add(row [label "Wrapper 服务端口";port;label "示例  LN · 主站 16 · 免密 · 网络端口另设"])
+        form.Children.Add(row [label "HDLC 服务端地址";hdlc;label "Wrapper 服务端口";port;label "示例  LN · 主站 16 · 免密 · 网络端口另设"])
         form.Children.Add(row [label "表号";address;label "数值字节序";order;fe])
         form.Children.Add(row [verify;password;label "前 2 位是权限，后 6 位是密码（十六进制）";action "应用设置" apply])
         refresh()
