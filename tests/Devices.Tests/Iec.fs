@@ -205,7 +205,11 @@ let lowAuthentication mode =
     use tcp = connect port
     let c = clientFor mode
     c.ClientAddress <- 17
+    let reject () = Assert.ThrowsAny<GXDLMSException>(fun () -> login tcp c |> ignore) |> ignore
+    reject()
     c.Authentication <- Authentication.Low
+    c.Password <- [||]
+    reject()
     c.Password <- [|1uy|]
     Assert.ThrowsAny<GXDLMSException>(fun () -> login tcp c |> ignore) |> ignore
     c.Password <- testSecret
@@ -375,7 +379,8 @@ let high mode auth =
 let staleChallenge () =
     let m = secureMaster 6
     let meter = Meter(settings (JsonSerializer.Serialize (highFile m)))
-    let server = Association(meter,m.Client)
+    let mutable ticks = 0L
+    let server = Association(meter,m.Client,fun () -> ticks)
     let c = highClient InterfaceType.WRAPPER m
     let associate () =
         let aarq = (c.AARQRequest())[0]
@@ -388,6 +393,9 @@ let staleChallenge () =
     associate() |> ignore
     Assert.Equal(3uy,(server.Handle old).Value[3])
     Assert.Equal(0xD8uy,(server.Handle get).Value[0])
+    let expired = associate()
+    ticks <- 31000L
+    Assert.Equal(3uy,(server.Handle expired).Value[3])
     let fresh = associate()
     Assert.Equal(0uy,(server.Handle fresh).Value[3])
     Assert.Equal(0xC4uy,(server.Handle get).Value[0])
@@ -512,3 +520,123 @@ let separateProtection auth =
     let run = login tcp c
     let item = Objects.GXDLMSRegister(Cosem.energy)
     Assert.Equal(1234,unbox<int> (run (c.Read(item,2))).Value)
+
+[<Fact>]
+let concurrentCounters () =
+    let m = Counters.initialize {keyed 5 with Suite0=true}
+    let file = securedFile m
+    let savedPath = path()
+    use fleet = new Fleet(savedPath)
+    let d,port = server fleet file
+    use a = connect port
+    use b = connect port
+    let c = highClient InterfaceType.WRAPPER m
+    let w = handshake a c
+    let h = highClient InterfaceType.HDLC m
+    h.Ciphering.InvocationCounter <- c.Ciphering.InvocationCounter
+    let hd = handshake b h
+    let item = Objects.GXDLMSRegister(Cosem.energy)
+    let read run (client:GXDLMSSecureClient) =
+        let result:GXReplyData = run (client.Read(item,2))
+        Assert.Equal(1234,unbox<int> result.Value)
+    read hd h
+    c.Ciphering.InvocationCounter <- h.Ciphering.InvocationCounter
+    read w c
+    let top = Counters.current m true
+    d.Close().GetAwaiter().GetResult()
+    use restored = new Fleet(savedPath)
+    restored.Devices[0].Open()
+    use fresh = connect port
+    let next = highClient InterfaceType.WRAPPER m
+    next.Ciphering.InvocationCounter <- c.Ciphering.InvocationCounter
+    read (handshake fresh next) next
+    Assert.True(Counters.current m true>top)
+
+[<Fact>]
+let permissions () =
+    let m = secureMaster 6
+    let low = (lls()).Options.Iec.Masters[1]
+    let file = securedFile m
+    let iec = {file.Options.Iec with Masters=[|Access.guest;low;m|]}
+    use fleet = new Fleet(path())
+    let _,port = server fleet {file with Options={file.Options with Iec=iec}}
+    for master in iec.Masters do
+        use tcp = connect port
+        let c = clientFor InterfaceType.WRAPPER
+        c.ClientAddress <- master.Client
+        c.Authentication <- enum<Authentication> master.Auth
+        c.Password <- Access.unlock master.Secret |> Option.defaultValue [||]
+        let run = if master.Auth>1 then handshake tcp c else login tcp c
+        let entries = discover c run
+        let r = entries.FindByLN(ObjectType.Register,Cosem.energy)
+        Assert.Equal((if master.Auth=0 then AccessMode.Read else AccessMode.ReadWrite),r.GetAccess 2)
+        Assert.Equal((if master.Auth>1 then MethodAccessMode.Access else MethodAccessMode.NoAccess),r.GetMethodAccess 1)
+        let direct (p:byte[][]) =
+            tcp.GetStream().Write p[0]
+            (wrapperReply tcp)[11]
+        Assert.Equal((if master.Auth=0 then 3uy else 0uy),direct (setInt c Cosem.energy 1236))
+        Assert.Equal((if master.Auth>1 then 0uy else 3uy),direct ((Objects.GXDLMSRegister(Cosem.energy)).Reset c))
+
+[<Fact>]
+let badSecurity () =
+    let m = Counters.initialize {keyed 5 with Suite0=true}
+    let meter = Meter(settings (JsonSerializer.Serialize (securedFile m)))
+    meter.Watch("00010000",0)
+    let a = Association(meter,m.Client)
+    for wrong in ["title";"key";"authentication"] do
+        let c = highClient InterfaceType.WRAPPER m
+        match wrong with
+        | "title" -> c.Ciphering.SystemTitle <- Wire.hex "4142434445464749"
+        | "key" -> c.Ciphering.BlockCipherKey <- Array.zeroCreate 16
+        | _ -> c.Ciphering.AuthenticationKey <- Array.zeroCreate 16
+        let p = (c.AARQRequest())[0]
+        Assert.True((a.Handle p[8..]).IsNone)
+        Assert.Equal(-1L,Counters.current m false)
+    let good = highClient InterfaceType.WRAPPER m
+    Assert.True((a.Handle ((good.AARQRequest())[0] |> Array.skip 8)).IsSome)
+    let row,_,points = meter.Trace().Value
+    Assert.Equal("12.34",row.Values[0])
+    Assert.Equal(2,points.Length)
+
+[<Fact>]
+let tariffsAndReset () =
+    let rates =
+        [| for g in 0..2 do
+               for t in 0..4 do preset $"000{g}0{t}00" $"{g+1}.{t}1" |]
+    let name = "1.0.1.8.1.255"
+    let file = withMethods {initial with Rows=rates} [|{Obis.standard 3 name 1 with Minimum=1}|]
+    let meter = Meter(settings (JsonSerializer.Serialize file))
+    let read n =
+        let data = Cosem.read meter 1 3 n 2 |> Result.defaultValue [||]
+        IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,1))
+    for g in 1..2 do
+        for t in 0..4 do
+            Assert.Equal((g+1)*100+t*10+1,read $"1.0.{g}.8.{t}.255")
+    Assert.Equal(0uy,Cosem.action meter 1 3 name 1 (Wire.hex "010F00"))
+    Assert.Equal(0,read name)
+    Assert.Equal(201,read Cosem.energy)
+    Assert.Equal(221,read "1.0.1.8.2.255")
+    Assert.Equal(311,read "1.0.2.8.1.255")
+    Assert.Equal(4uy,Cosem.action meter 3 3 name 2 [|0uy|])
+    Assert.Equal(3uy,Cosem.write meter 3 3 name 2 (Wire.hex "0500000001"))
+    meter.Set (preset "00010000" "999999.99")
+    Assert.Equal(99999999,read Cosem.energy)
+
+[<Fact>]
+let dataAndValidation () =
+    let raw = {second with Class=1;Field=2;Ln="1.0.99.3.0.255";Kind="Hex2";Scale=0;Unit=0}
+    let number = {raw with Field=0;Kind="UInt8";Ln="1.0.99.1.0.255"}
+    let iec = {custom.Options.Iec with Mappings=[|raw;number;second|]}
+    let file = writable (writable {custom with Options={custom.Options with Iec=iec}} number.Ln) raw.Ln
+    let meter = Meter(settings (JsonSerializer.Serialize file))
+    Assert.Equal(0uy,Cosem.write meter 1 1 raw.Ln 2 (Wire.hex "0902DEAD"))
+    Assert.Equal(0uy,Cosem.write meter 1 1 number.Ln 2 (Wire.hex "0500000009"))
+    Assert.Equal(12uy,Cosem.write meter 1 1 number.Ln 2 (Wire.hex "0500000100"))
+    Assert.Equal<string>([|"9";"220.1";"DEAD"|],meter.Rows[0].Values)
+    for invalid in [{raw with Ln="0.0.1.0.0.255"};{raw with Ln="0.2.256.0.1.255"};{raw with Class=3}] do
+        Assert.Throws<InvalidOperationException>(fun () -> Obis.validate [|invalid|]) |> ignore
+    let reset = Obis.standard 3 second.Ln 1
+    for invalid in [[|reset;reset|];[|{reset with Source=multi.Id}|]] do
+        Assert.Throws<InvalidOperationException>(fun () -> Obis.validateMethods invalid) |> ignore
+    Assert.True(Result.isError (Cosem.resolve meter {second with Scale=0}))
+    Assert.True(Result.isError (Cosem.resolve meter {second with Scale= -16}))

@@ -43,6 +43,9 @@ module MeterConfig =
             invalidOp "请输入 8 位十六进制数，前 2 位是权限，后 6 位是密码。例如 02000000。"
         if isNull o.Enabled || o.Enabled.Length=0 || Array.exists String.IsNullOrWhiteSpace o.Enabled then
             invalidOp "请至少选择一种通信协议。"
+        if isNull(box o.Iec) && o.Enabled |> Array.exists (fun id -> id="iec46" || id="iec47") then
+            invalidOp "缺少 IEC 设置，请检查配置文件。"
+        if o.ClockEpoch<0L || o.ClockEpoch>DateTimeOffset.MaxValue.ToUnixTimeMilliseconds() then invalidOp "走时基准无效。"
         let iec = if isNull(box o.Iec) then defaults.Iec else o.Iec
         if isNull iec.Masters || isNull iec.Mappings || isNull iec.Rules || isNull iec.Methods then
             invalidOp "IEC 设置不完整，请检查主站、映射与权限。"
@@ -79,7 +82,11 @@ module MeterConfig =
         let json = Config.get data key
         if json<>"" then
             let file = load json
-            rows file.Rows |> ignore
+            let table = rows file.Rows
+            if file.Options.ClockEpoch<>0L then
+                match MeterClock.parse (fun id -> match table.TryGetValue id with true,r -> Some r | _ -> None) with
+                | Error msg -> invalidOp msg
+                | Ok _ -> ()
             let iec = file.Options.Iec
             let clean = {iec with Masters=Array.map Access.withoutSecrets iec.Masters}
             data[key] <- JsonSerializer.Serialize {file with Options={file.Options with Iec=clean}}

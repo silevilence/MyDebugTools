@@ -75,6 +75,7 @@ module ElectricMeter =
                 peers <- fun () -> Array.empty
                 buffers.Clear()
                 iec.Clear()
+                meter.Diagnostic <- ""
                 Task.CompletedTask
             Dispose=meter.Flush }
 

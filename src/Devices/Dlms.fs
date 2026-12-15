@@ -7,7 +7,8 @@ open MyDebugTools.Contracts
 open Wire
 open System.Security.Cryptography
 
-type Association(meter:Meter,client:int) =
+type Association(meter:Meter,client:int,?ticks:unit -> int64) =
+    let now = defaultArg ticks (fun () -> Environment.TickCount64)
     let master = meter.Options.Iec.Masters |> Array.tryFind (fun m -> m.Client=client)
     let protectedMode = master |> Option.exists _.Suite0
     let mutable challenge : (byte[]*byte[]*int64) option = None
@@ -16,7 +17,7 @@ type Association(meter:Meter,client:int) =
         let mode = if protectedMode then "Suite 0" else "业务明文"
         meter.Diagnostic <- $"主站 {client} · {mode} · {message}"
     let mutable connected = false
-    let mutable last = Environment.TickCount64
+    let mutable last = now()
     let mutable maxPdu = 4096
     let mutable blocks = false
     let mutable transfer : (byte*int*byte[]*int) option = None
@@ -59,7 +60,7 @@ type Association(meter:Meter,client:int) =
                 let peer = (fields args[0xACuy])[0x80uy]
                 if peer.Length<8 || peer.Length>64 || (m.Auth=2 && peer.Length<>16) then false
                 else
-                    challenge <- Some(RandomNumberGenerator.GetBytes 16,peer,Environment.TickCount64)
+                    challenge <- Some(RandomNumberGenerator.GetBytes 16,peer,now())
                     true
             | _ -> false
         if not authenticated || args[0xA1uy]<>context ||
@@ -97,7 +98,7 @@ type Association(meter:Meter,client:int) =
         let verify () =
             if m.Auth=5 then Gcm.verify m nonce request[13..]
             else CryptographicOperations.FixedTimeEquals(tlv 9uy (Access.proof m secret nonce peer true),request[13..])
-        if Environment.TickCount64-since>30000L || not (verify()) then
+        if now()-since>30000L || not (verify()) then
             status "HLS 证明错误或挑战超时"
             Some [|0xC7uy;1uy;request[2];3uy;0uy|]
         else
@@ -150,10 +151,10 @@ type Association(meter:Meter,client:int) =
         let tx = reserved |> Option.defaultWith (fun () -> Counters.next m)
         answer |> Option.map (Gcm.protect m (tag+4uy) tx)
 
-    member _.Expired = Environment.TickCount64-last>60000L
+    member _.Expired = now()-last>60000L
     member this.Handle (request:byte[]) =
         if this.Expired then connected <- false
-        last <- Environment.TickCount64
+        last <- now()
         try
             match request[0] with
             | 0x60uy -> Some (associate request)
@@ -179,7 +180,7 @@ type Iec(meter:Meter) =
         else
             let header = input.Slice(0,8).ToArray()
             let client,target,n = u16 header 2,u16 header 4,u16 header 6
-            if n=0 || n>4096 then MeterFrame.Unrecognized
+            if n=0 || n>4096 then MeterFrame.Complete(8,fun () -> None)
             elif b.Length<8+n then MeterFrame.Incomplete
             else
                 MeterFrame.Complete(8+n,fun () ->
@@ -191,7 +192,7 @@ type Iec(meter:Meter) =
                             | true,s -> s
                             | _ ->
                                 let s = Association(meter,client)
-                                sessions[key] <- s
+                                if input.Span[8]=0x60uy then sessions[key] <- s
                                 s
                         session.Handle(input.Slice(8,n).ToArray())
                         |> Option.map (fun p -> Array.concat [word 1;word target;word client;word p.Length;p]))

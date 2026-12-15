@@ -4,6 +4,7 @@
     <Compile Include="Modbus.fs" />
     <Compile Include="Meter.fs" />
     <Compile Include="Iec.fs" />
+    <Compile Include="MeterInterop.fs" />
     <ProjectReference Include="../../samples/MeterReader/MeterReader.fsproj" />
     <ProjectReference Include="../../src/Host/Host.fsproj" />
     <ProjectReference Include="../../samples/Temperature/Temperature.fsproj" />

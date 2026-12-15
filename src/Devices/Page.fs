@@ -31,6 +31,7 @@ type LogView(d:Device,report,toggleLogs) =
     let clear = button "清空日志" d.ClearLog
     let collapse = button "收起日志" toggleLogs
     let commands = row [display;pause;export;clear]
+    let risk = TextBlock(Text=warning)
     let panel =
         collapse.FontSize <- 12.
         collapse.Padding <- Thickness(6.,3.)
@@ -41,9 +42,9 @@ type LogView(d:Device,report,toggleLogs) =
             b.Padding <- Thickness(6.,3.)
             b.MinHeight <- 24.
             b.Margin <- Thickness(0.,0.,5.,3.)
-        let risk = TextBlock(Text=warning,IsVisible=(d.Get "Protocol"=ElectricMeter.id))
         dock (row [collapse;title "设备日志";count;commands;risk]) view
     let update () =
+        risk.IsVisible <- d.Get "Protocol"=ElectricMeter.id
         let revision,dropped = d.LogVersion
         if last <> revision then
             let entries = d.Logs
@@ -381,6 +382,8 @@ type DevicePage(fleet: Fleet) =
         let devices = fleet.Devices
         if devices.Length=0 then status.Text <- "请先新建设备"
         else
+            if devices |> Array.exists (fun d -> d.Get "Protocol"=ElectricMeter.id) then
+                status.Text <- "IEC 密码和密钥不会导出，迁移后需补填。645 测试密码随设置明文导出。"
             chooseMany "导出所选" (devices |> Array.map (fun d -> d.Name+" · "+d.Summary,true)) (fun indices ->
                 let json = fleet.Export(indices |> Array.map (fun i -> devices[i]))
                 saveFile body "devices.json" (fun () -> json) (fun msg -> status.Text <- msg) |> ignore))

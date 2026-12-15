@@ -135,7 +135,10 @@ module IecEditor =
         password.PasswordChar <- '●'
         let mutable current = Access.guest
         let load item =
-            current <- defaultArg item Access.guest
+            let draft = defaultArg item Access.guest
+            current <-
+                meter.Options.Iec.Masters |> Array.tryFind (fun m -> {m with Registered=false}={draft with Registered=false})
+                |> Option.defaultValue draft
             id.Text <- string current.Client
             caller.Text <- current.Caller
             responder.Text <- current.Responder

@@ -27,7 +27,13 @@ function Check-Meter {
     $meta = Result (Send-Tool 'get_interface' @{id='devices'}) | ConvertFrom-Json
     if ('meterProtocol' -notin $meta.points.kind) {throw 'Missing meter protocol extension'}
     Invoke-Control '电表设置'
-    [void](Wait-Element '通信协议' $label)
+    [void](Wait-Element '通信协议（可多选）' $label)
+    function Switch-MeterProtocol($name) {
+        (Wait-Element $name $checkbox).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    }
+    Switch-MeterProtocol 'IEC 62056-46（HDLC）'
+    Switch-MeterProtocol 'IEC 62056-47（Wrapper）'
+    Switch-MeterProtocol 'DL/T 645-2007'
     [void](Wait-Element '写入时校验密码' $checkbox)
     [void](Wait-Element '接受带 FE 前缀的报文' $checkbox)
     Snapshot 'meter-settings'
@@ -41,6 +47,29 @@ function Check-Meter {
     Invoke-Control '添加到标识表'
     Invoke-Control '编辑标识 00000000'
     Invoke-Control '保存修改'
+    Invoke-Control '添加标识'
+    (Wait-Element '数据标识' $edit).GetCurrentPattern($value).SetValue('00010000')
+    (Wait-Element '字段值 1' $edit).GetCurrentPattern($value).SetValue('12.34')
+    Invoke-Control '添加到标识表'
+    [void](Wait-Element '共 2 个标识' $label)
+    (Wait-DevicePower '开启' '电表 A').Toggle()
+    [void](Wait-DevicePower '关闭' '电表 A')
+    $aarq = '000100100001001F601DA109060760857405080101BE10040E01000000065F1F0400621E5DFFFF'
+    $aare = '000100010010002B6129A109060760857405080101A203020100A305A103020100BE10040E0800065F1F040000101910000007'
+    $get = '000100100001000DC001C100030100010800FF0200'
+    Exchange-Meter $aarq $aare
+    Exchange-Meter $get '0001000100100009C401C10005000004D2'
+    Invoke-Control '编辑标识 00010000'
+    (Wait-Element '字段值 1' $edit).GetCurrentPattern($value).SetValue('12.35')
+    Invoke-Control '保存修改'
+    Exchange-Meter $get '0001000100100009C401C10005000004D3'
+    (Wait-DevicePower '关闭' '电表 A').Toggle()
+    [void](Wait-DevicePower '开启' '电表 A')
+    Invoke-Control '电表设置'
+    Switch-MeterProtocol 'DL/T 645-2007'
+    Invoke-Control '应用设置'
+    Invoke-Control '删除标识 00010000'
+    Invoke-Control '确认删除'
     Invoke-Control '查看曲线 00000000'
     [void](Wait-Element '当前组合有功总电能 [00000000]  ·  当前值 12.34' $label)
     Invoke-Control '添加标识'
@@ -84,6 +113,8 @@ function Check-Meter {
         (Wait-DevicePower '开启' '电表 A').Toggle()
         [void](Wait-DevicePower '关闭' '电表 A')
         if ($round -eq 1) {
+            Exchange-Meter $aarq $aare
+            Exchange-Meter '7EA0070321930F017E' '7EA02021037373988180140502008006020080070400000001080400000001CE6A7E'
             Exchange-Meter '6801000000000068110433333333B216' '6801000000000068910833333333674533334816'
             Exchange-Meter '68010000000000681410333333333333333333333333AB8967453916' '680100000000006894006516'
             [void](Wait-Element '当前组合有功总电能 [00000000]  ·  当前值 123456.78' $label)
@@ -94,6 +125,24 @@ function Check-Meter {
     $pending = Send-Tool 'uninstall_temporary' @{id='example.meter.reader'}
     Choose '关闭模拟设备并切换' '电表 A' '关闭设备并切换'
     [void](Result $pending)
+    Invoke-Control '恢复布局'
+    $fleetPath = Join-Path $work.FullName 'fleet.json'
+    Invoke-Control '导出设置'
+    Invoke-Control '导出所选'
+    Complete-NativeFileDialog $fleetPath
+    [void](Wait-Element '已导出 fleet.json' $label)
+    Invoke-Control '复制'
+    [void](Wait-DevicePower '开启' '电表 A 副本')
+    Invoke-Control '导入设置'
+    Complete-NativeFileDialog $fleetPath
+    Invoke-Control '新增所选设备'
+    [void](Wait-DevicePower '开启' '电表 A (1)')
+    $saved = Get-Content -Raw "$profilePath/devices.json" | ConvertFrom-Json
+    if ($saved.Count -ne 3) { throw 'Expected original, copy and import' }
+    foreach ($device in $saved) {
+        $meter = $device.'Settings:devices.meter' | ConvertFrom-Json
+        if ('iec46' -notin $meter.Options.Enabled -or 'iec47' -notin $meter.Options.Enabled) { throw 'Lost IEC selection' }
+    }
     Open-Workbench
     if ((Wait-Element '' $edit).GetCurrentPattern($value).Current.Value -ne '电表测试草稿') { throw 'Draft lost' }
     Open-Manager
