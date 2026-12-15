@@ -319,6 +319,9 @@ let shiftTime () =
     Assert.Equal<byte>((MeterClock.encode (DateTime(2024,2,29,0,0,3)))[2..],read())
     run (clock.ShiftTime(c,-5)) |> ignore
     Assert.Equal<byte>(start,read())
+    clock.Time <- GXDateTime(DateTime(2024,12,31,23,59,58))
+    run (c.Write(clock,2)) |> ignore
+    Assert.Equal<byte>((MeterClock.encode (DateTime(2024,12,31,23,59,58)))[2..],read())
     let m = Meter(settings (d.Get "Settings:devices.meter"))
     let set = Cosem.write m 1 8 Obis.clock 2
     let dt = DateTime(2026,12,31,23,59,58)
@@ -400,6 +403,13 @@ let staleChallenge () =
     Assert.Equal(0uy,(server.Handle fresh).Value[3])
     Assert.Equal(0xC4uy,(server.Handle get).Value[0])
 
+// The assembly runs serially because its tests share machine ports.
+let isolatedProfile () =
+    let previous = Environment.GetEnvironmentVariable "LOCALAPPDATA"
+    Environment.SetEnvironmentVariable("LOCALAPPDATA",IO.Path.GetDirectoryName(path()))
+    {new IDisposable with
+        member _.Dispose() = Environment.SetEnvironmentVariable("LOCALAPPDATA",previous)}
+
 let keyed auth =
     let key () = System.Security.Cryptography.RandomNumberGenerator.GetBytes 16 |> Access.protect
     {secureMaster auth with BlockKey=key();AuthKey=key();Owner=Guid.NewGuid().ToString("N")} |> Counters.initialize
@@ -408,6 +418,7 @@ let keyed auth =
 [<InlineData(InterfaceType.WRAPPER)>]
 [<InlineData(InterfaceType.HDLC)>]
 let gmac mode =
+    use profile = isolatedProfile()
     let m = keyed 5
     use fleet = new Fleet(path())
     let _,port = server fleet (highFile m)
@@ -421,6 +432,7 @@ let gmac mode =
 
 [<Fact>]
 let counterPersistence () =
+    use profile = isolatedProfile()
     let m = keyed 5
     let challenge = Array.zeroCreate 16
     let proof n = Wire.tlv 9uy (Gcm.gmac m false n challenge)
@@ -450,6 +462,7 @@ let securedFile m =
 [<InlineData(InterfaceType.HDLC,5)>]
 [<InlineData(InterfaceType.HDLC,6)>]
 let secureMatrix mode auth =
+    use profile = isolatedProfile()
     for suite in [false;true] do
         let m = Counters.initialize {keyed auth with Suite0=suite}
         use fleet = new Fleet(path())
@@ -481,6 +494,7 @@ let secureMatrix mode auth =
 
 [<Fact>]
 let protectedClockReplay () =
+    use profile = isolatedProfile()
     let m = Counters.initialize {keyed 6 with Suite0=true}
     let settings = {timed.Options.Iec with Masters=[|m|]}
     let file = {timed with Options={timed.Options with Iec=settings}}
@@ -512,6 +526,7 @@ let protectedClockReplay () =
 [<InlineData(0)>]
 [<InlineData(1)>]
 let separateProtection auth =
+    use profile = isolatedProfile()
     let m = Counters.initialize {keyed auth with Suite0=true}
     use fleet = new Fleet(path())
     let _,port = server fleet (securedFile m)
@@ -523,6 +538,7 @@ let separateProtection auth =
 
 [<Fact>]
 let concurrentCounters () =
+    use profile = isolatedProfile()
     let m = Counters.initialize {keyed 5 with Suite0=true}
     let file = securedFile m
     let savedPath = path()
@@ -579,6 +595,7 @@ let permissions () =
 
 [<Fact>]
 let badSecurity () =
+    use profile = isolatedProfile()
     let m = Counters.initialize {keyed 5 with Suite0=true}
     let meter = Meter(settings (JsonSerializer.Serialize (securedFile m)))
     meter.Watch("00010000",0)
@@ -640,3 +657,26 @@ let dataAndValidation () =
         Assert.Throws<InvalidOperationException>(fun () -> Obis.validateMethods invalid) |> ignore
     Assert.True(Result.isError (Cosem.resolve meter {second with Scale=0}))
     Assert.True(Result.isError (Cosem.resolve meter {second with Scale= -16}))
+
+[<Fact>]
+let calibrateRunningClock () =
+    let mutable now = 100000L
+    let m = Meter(settings (JsonSerializer.Serialize timed),fun () -> now)
+    m.Configure {m.Options with ClockEpoch=1L}
+    now <- now+3000L
+    Assert.True(Result.isOk (m.Context.WriteValue MeterClock.time (Wire.hex "595923")))
+    now <- now+2000L
+    Assert.True((m.Clock=Ok (DateTime(2024,3,1,0,0,1))))
+    m.Set (preset MeterClock.time "030405")
+    now <- now+1000L
+    Assert.True((m.Clock=Ok (DateTime(2024,3,1,3,4,6))))
+    let set = Cosem.write m 1 8 Obis.clock 2
+    let shift = Cosem.action m 1 8 Obis.clock 6
+    let dt = DateTime(2026,12,31,23,59,58)
+    Assert.Equal(0uy,set (MeterClock.encode dt))
+    Assert.Equal(12uy,shift (Wire.hex "011100"))
+    Assert.Equal(0uy,shift (Wire.hex "01100004"))
+    now <- now+1000L
+    Assert.True((m.Clock=Ok (dt.AddSeconds 5.)))
+    Assert.Equal(0uy,shift (Wire.hex "0110FFFA"))
+    Assert.True((m.Clock=Ok (dt.AddSeconds -1.)))

@@ -22,7 +22,9 @@ module Cosem =
             if Decimal.Parse(n.ToString("R",ci),Globalization.NumberStyles.Float,ci)<>Decimal.Parse(v,ci) then invalidOp "数值无法精确表达"
             Array.append [|24uy|] (BitConverter.GetBytes(Net.IPAddress.HostToNetworkOrder(BitConverter.DoubleToInt64Bits n)))
         else
-            let raw = Decimal.Parse(v,Globalization.NumberStyles.Float,ci)*factor m
+            let value = Decimal.Parse(v,Globalization.NumberStyles.Float,ci)
+            if m.Kind="Float32" && float32 value<>Single.Parse(v,ci) then invalidOp "数值无法精确表达"
+            let raw = value*factor m
             if Decimal.Truncate raw<>raw then invalidOp "调整倍率以保留小数精度"
             if m.Kind="UInt32" then Array.append [|6uy|] (intBytes (int (uint32 raw)))
             else Array.append [|5uy|] (intBytes (int raw))
@@ -54,13 +56,17 @@ module Cosem =
             | Ok v ->
                 let unit = Obis.unitName m.Unit
                 let kind = if m.Class=1 then "Data" else $"Register · ×10^{m.Scale} {unit}"
+                let display =
+                    if not (common m) then v
+                    elif m.Unit>=27 && m.Unit<=30 then $"{v} k{unit}"
+                    else $"{v} {unit}"
                 let aliases =
                     [ for other in all meter do
                         if other.Source=m.Source && other.Field=m.Field && other.Ln<>m.Ln then other.Ln
                       for op in meter.Options.Iec.Methods do
                         if op.Source=m.Source && op.Field=m.Field then $"{op.Ln} 方法 {op.Number}" ]
                 let shared = if aliases.IsEmpty then "" else " · 共用字段："+String.concat "、" aliases
-                Some $"{m.Ln}   {m.Label}   {m.Source} / 字段 {m.Field+1}   {v}   {m.Kind} → {kind}{shared}")
+                Some $"{m.Ln}   {m.Label}   {m.Source} / 字段 {m.Field+1}   {display}   {m.Kind} → {kind}{shared}")
         |> String.concat Environment.NewLine
 
     let attributes (m:Mapping) = if m.Class=3 then [1;2;3] else [1;2]

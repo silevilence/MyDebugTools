@@ -156,6 +156,7 @@ let matrix link mode =
 
 [<Fact>]
 let migration () =
+    use profile = isolatedProfile()
     let path = path()
     let m = Counters.initialize {keyed 5 with Suite0=true}
     let op = {Obis.standard 3 second.Ln 1 with Minimum=3}
@@ -298,6 +299,7 @@ let interleavedBlocksAndTimeout () =
 
 [<Fact>]
 let reconnectAfterMigration () =
+    use profile = isolatedProfile()
     let m = Counters.initialize {keyed 5 with Suite0=true}
     use fleet = new Fleet(path())
     let d = fleet.Add "迁移"

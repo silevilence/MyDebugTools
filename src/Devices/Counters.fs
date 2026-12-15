@@ -8,8 +8,7 @@ open System.Security.Cryptography
 /// The nonce domain is the sender title and encryption key, independent of
 /// transport, authentication key and device settings snapshots.
 module Counters =
-    let private folder =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyDebugTools","IEC")
+
     let private identity (m:Master) sending =
         let key = (Access.unlock m.BlockKey).Value
         let title = Convert.FromHexString (if sending then m.Responder else m.Caller)
@@ -24,6 +23,7 @@ module Counters =
         try mutex.WaitOne() |> ignore
         with :? AbandonedMutexException -> ()
         try
+            let folder = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"MyDebugTools","IEC")
             let path = Path.Combine(folder,id)
             let write value =
                 Directory.CreateDirectory folder |> ignore

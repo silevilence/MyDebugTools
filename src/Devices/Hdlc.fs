@@ -62,8 +62,10 @@ module Hdlc =
                 | c when int c >>> 5<>tx -> None
                 | c when c &&& 15uy=1uy && pending.Length>0 -> send()
                 | c when c &&& 15uy=byte (2*rx) && pending.Length=0 && info.Length<=inputLimit && info.Length>0 ->
+                    if incoming.Length+info.Length>4099 then
+                        incoming <- [||]
+                        invalidOp "请求过长"
                     incoming <- Array.append incoming info
-                    if incoming.Length>4099 then invalidOp "请求过长"
                     rx <- (rx+1)%8
                     if raw[1] &&& 8uy<>0uy then Some (reply (ack()) false [||])
                     else
@@ -105,14 +107,19 @@ module Hdlc =
                     (hasInfo && raw[pos+2..pos+3]<>fcs raw[1..pos+1])) then None
                 else
                     let info = if hasInfo then raw[pos+4..n-4] else [||]
-                    if c=0x93uy then links[key] <- Link(session client)
-                    match links.TryGetValue key with
-                    | true,link when not link.Expired ->
-                        let addresses = Array.append [|raw[pos]|] raw[3..pos-1]
+                    let addresses = Array.append [|raw[pos]|] raw[3..pos-1]
+                    if c=0x93uy then
+                        let link = Link(session client)
                         let result = link.Receive addresses raw c info
-                        if c=0x53uy then links.Remove key |> ignore
+                        links[key] <- link
                         result
-                    | _ -> None
+                    else
+                        match links.TryGetValue key with
+                        | true,link when not link.Expired ->
+                            let result = link.Receive addresses raw c info
+                            if c=0x53uy then links.Remove key |> ignore
+                            result
+                        | _ -> None
         member _.Probe source _ (input:ReadOnlyMemory<byte>) =
             let b = input.Span
             if b[0]<>126uy || (b.Length>=2 && b[1] &&& 0xF0uy<>0xA0uy) then MeterFrame.Unrecognized

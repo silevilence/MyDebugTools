@@ -146,7 +146,7 @@ type Meter(settings:ProtocolSettings,?now:unit -> int64) =
         | Some r when running() && MeterClock.isPart id ->
             match clock() with
             | Ok dt -> Some(MeterClock.update dt r)
-            | Error msg -> invalidOp msg
+            | Error msg -> error <- msg;None
         | other -> other
     let update (r:Reading) =
         let old = stored r.Id
@@ -214,12 +214,17 @@ type Meter(settings:ProtocolSettings,?now:unit -> int64) =
         lock gate (fun () ->
             if settings.Running() then invalidOp "请先关闭设备再修改电表设置"
             let valid = MeterConfig.validate value
+            let ticking = valid.ClockEpoch<>0L
+            let change =
+                if ticking=running() then None
+                else
+                    match clock() with
+                    | Error msg when ticking -> invalidOp msg
+                    | Error _ -> None
+                    | Ok dt -> Some dt
             let next = {valid with Iec={valid.Iec with Masters=Array.map Counters.initialize valid.Iec.Masters}}
-            let ticking = next.ClockEpoch<>0L
-            if ticking<>running() then
-                match clock() with
-                | Error msg -> invalidOp msg
-                | Ok dt -> calibrate dt ticking None
+            change |> Option.iter (fun dt -> calibrate dt ticking None)
+            if not ticking then options <- {options with ClockEpoch=0L}
             options <- {next with ClockEpoch=options.ClockEpoch}
             revision <- revision+1L
             changed())

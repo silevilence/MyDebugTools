@@ -19,6 +19,7 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
     let mutable connected = false
     let mutable last = now()
     let mutable maxPdu = 4096
+    let mutable services = 0uy
     let mutable blocks = false
     let mutable transfer : (byte*int*byte[]*int) option = None
     let block invoke number (data:byte[]) offset =
@@ -36,15 +37,14 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
         let reject = hex "6117A109060760857405080101A203020101A305A10302010D"
         let args = fields ((fields request)[0x60uy])
         let payload = (fields args[0xBEuy])[4uy]
-        let init =
+        let incoming,init =
             if protectedMode then
                 let m = master.Value
                 if Access.missing m || args[0xA1uy]<>context || Map.tryFind 0xA6uy args<>Some (tlv 4uy (hex m.Caller)) then
                     invalidOp "Suite 0 标题或安全配置不匹配。"
                 let counter,plain = Gcm.unprotect m payload
-                Counters.accept m counter
-                plain
-            else payload
+                Some counter,plain
+            else None,payload
         let authenticated =
             match master with
             | Some m when m.Auth=0 && not (args.ContainsKey 0xACuy) &&
@@ -69,6 +69,7 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
             reject
         else
             let m = master.Value
+            incoming |> Option.iter (Counters.accept m)
             let auth =
                 match challenge with
                 | Some(nonce,_,_) ->
@@ -83,7 +84,8 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
             let response = hex "0800065F1F040000001010000007"
             maxPdu <- min 4096 (u16 init 12) - (if protectedMode then 21 else 0)
             response[8] <- init[10] &&& 16uy
-            response[9] <- init[11] &&& 0x19uy
+            services <- init[11] &&& 0x19uy
+            response[9] <- services
             blocks <- response[8]<>0uy
             let response = if protectedMode then Gcm.protect m 0x28uy (Counters.next m) response else response
             connected <- true
@@ -114,6 +116,8 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
         match request[0] with
         | 0xC3uy when challenge.IsSome && request[1]=1uy && request[3..12]=hex "000F0000280000FF0101" -> authenticate request
         | _ when challenge.IsSome -> status "请先完成 HLS 认证";Some (hex "D80101")
+        | 0xC3uy when services &&& 1uy=0uy -> Some [|0xC7uy;1uy;request[2];3uy;0uy|]
+        | 0xC1uy when services &&& 8uy=0uy -> Some [|0xC5uy;1uy;request[2];3uy|]
         | 0xC3uy when request.Length>=13 && request[1]=1uy ->
             let code = Cosem.action meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[12..]
             if code<>0uy then status $"ACTION 被拒绝 · 结果 {code}"
@@ -129,7 +133,8 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
         | 0xC0uy when request.Length=13 && request[1]=1uy && request[12]=0uy ->
             transfer <- None
             let head = [|0xC4uy;1uy;request[2]|]
-            match Cosem.read meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) with
+            let read () = Cosem.read meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11])
+            match meter.WithLock read with
             | Ok value when value.Length+4>maxPdu ->
                 if blocks then block request[2] 1 value 0 else Some (Array.append head [|1uy;14uy|])
             | Ok value -> Some (Array.concat [head;[|0uy|];value])
@@ -153,14 +158,23 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
 
     member _.Expired = now()-last>60000L
     member this.Handle (request:byte[]) =
-        if this.Expired then connected <- false
+        if this.Expired then
+            connected <- false
+            transfer <- None
+            challenge <- None
+            status "关联已超时"
         last <- now()
         try
             match request[0] with
             | 0x60uy -> Some (associate request)
             | _ when not connected && protectedMode -> None
             | _ when not connected -> Some (hex "D80101")
-            | 0x62uy -> connected <- false; status "已释放"; Some (hex "6303800100")
+            | 0x62uy ->
+                connected <- false
+                transfer <- None
+                challenge <- None
+                status "已释放"
+                Some (hex "6303800100")
             | _ when protectedMode -> encrypted master.Value request
             | _ -> service request
         with
