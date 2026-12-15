@@ -157,3 +157,29 @@ let directory mode =
         if m.Class=3 then
             let expected = match m.Source with "02010100" -> 2201 | "02030000" -> -123456 | "00010000" -> 1234 | _ -> 0
             Assert.Equal(expected,unbox<int> (run (c.Read(item,2))).Value)
+
+let multi = {Id="ABCDEF00";Name="复合";Types=[|"UInt8";"BCD2.1";"Hex2"|];Values=[|"7";"220.1";"ABCD"|]}
+let second =
+    {Class=3;Ln="1.0.99.2.0.255";Label="第二项";Source=multi.Id;Field=1;Kind="BCD2.1";Scale= -1;Unit=35}
+let custom =
+    let iec = {initial.Options.Iec with Mappings=[|second|]}
+    {initial with Rows=[|multi|];Options={initial.Options with Iec=iec}}
+
+[<Fact>]
+let mappedField () =
+    use fleet = new Fleet(path())
+    let d,port = server fleet custom
+    use tcp = connect port
+    let c = clientFor InterfaceType.WRAPPER
+    let run = login tcp c
+    Assert.Equal(2201,unbox<int> (run (c.Read(Objects.GXDLMSRegister(second.Ln),2))).Value)
+    let meter = Meter(settings (d.Get "Settings:devices.meter"))
+    let read () = Cosem.read meter 3 second.Ln 2
+    let expected = read()
+    meter.Set {multi with Values=[|"8";"220.1";"ABCD"|]}
+    Assert.True((expected=read()))
+    meter.Remove multi.Id
+    Assert.True(Result.isError (read()))
+    meter.Set multi
+    Assert.True((expected=read()))
+    Assert.Throws<InvalidOperationException>(fun () -> Obis.validate [|second;second|]) |> ignore

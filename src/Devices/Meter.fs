@@ -8,7 +8,7 @@ open Avalonia.Threading
 open MyDebugTools.Contracts
 
 [<CLIMutable>]
-type IecSettings = { Port:int; Address:int }
+type IecSettings = { Port:int; Address:int; Mappings:Mapping[] }
 
 [<CLIMutable>]
 type MeterOptions = {
@@ -30,7 +30,7 @@ type MeterFile = { Version:int; Options:MeterOptions; Rows:Reading[]; Watch:stri
 module MeterConfig =
     let defaults =
         {Address="000000000001";LittleEndian=true;AllowFE=true;RequirePassword=false
-         Iec={Port=1;Address=1};Password="00000000";Enabled=[|"dlt645.2007"|]}
+         Iec={Port=1;Address=1;Mappings=[||]};Password="00000000";Enabled=[|"dlt645.2007"|]}
 
     let validate (o:MeterOptions) =
         if isNull(box o) then invalidOp "文件中缺少电表设置。"
@@ -42,6 +42,8 @@ module MeterConfig =
         if isNull o.Enabled || o.Enabled.Length=0 || Array.exists String.IsNullOrWhiteSpace o.Enabled then
             invalidOp "请至少选择一种通信协议。"
         let iec = if isNull(box o.Iec) then defaults.Iec else o.Iec
+        let iec = if isNull iec.Mappings then {iec with Mappings=[||]} else iec
+        Obis.validate iec.Mappings
         if iec.Address<1 || iec.Address>0xFFFFFFF then invalidOp "HDLC 服务端地址应为 1 至 268435455。"
         if iec.Port<1 || iec.Port>65535 then invalidOp "Wrapper 服务端口应为 1 至 65535。"
         {o with Iec=iec;Address=o.Address.PadLeft(12,'0');Password=o.Password.ToUpperInvariant();Enabled=Array.distinct o.Enabled}
@@ -149,6 +151,7 @@ type Meter(settings:ProtocolSettings) =
         lock gate (fun () ->
             if settings.Running() then invalidOp "请先关闭设备再修改电表设置"
             options <- MeterConfig.validate value
+            revision <- revision+1L
             changed())
     member _.Rows = lock gate (fun () -> rows.Values |> Seq.sortBy _.Id |> Seq.toArray)
     member _.Find id = lock gate (fun () -> find id)

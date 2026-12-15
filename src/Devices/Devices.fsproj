@@ -17,6 +17,7 @@
     <Compile Include="Dlms.fs" />
     <Compile Include="Dlt645.fs" />
     <Compile Include="Ui.fs" />
+    <Compile Include="IecEditor.fs" />
     <Compile Include="MeterPanel.fs" />
     <Compile Include="MeterProtocol.fs" />
     <Compile Include="RegisterSheet.fs" />

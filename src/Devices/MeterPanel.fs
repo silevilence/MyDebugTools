@@ -35,6 +35,7 @@ module MeterPanel =
         let o = meter.Options
         let address = input "表号" 136. o.Address
         ToolTip.SetTip(address,"输入 1 至 12 位数字，不足 12 位时在左侧补零。")
+        let mappingPanel,mappings = IecEditor.mappings meter report
         let hdlc = input "HDLC 服务端地址" 105. (string o.Iec.Address)
         let port = input "Wrapper 服务端口" 84. (string o.Iec.Port)
         let order = choice "数值字节序" [|"小端（低字节在前）";"大端（高字节在前）"|] (if o.LittleEndian then 0 else 1)
@@ -85,7 +86,7 @@ module MeterPanel =
                 if not (available() |> Array.exists (fun p -> Array.contains p.Id enabled)) then invalidOp "请至少选择一种可用的通信协议。"
                 let requirePassword = verify.IsChecked.GetValueOrDefault()
                 meter.Configure {
-                    Iec={Address=Config.number "HDLC 服务端地址" 1 268435455 hdlc.Text;Port=Config.number "Wrapper 服务端口" 1 65535 port.Text}
+                    Iec={Mappings=mappings();Address=Config.number "HDLC 服务端地址" 1 268435455 hdlc.Text;Port=Config.number "Wrapper 服务端口" 1 65535 port.Text}
                     Address=address.Text;LittleEndian=order.SelectedIndex=0;AllowFE=fe.IsChecked.GetValueOrDefault()
                     RequirePassword=requirePassword;Enabled=enabled
                     Password=if requirePassword then password.Text else meter.Options.Password }
@@ -99,9 +100,11 @@ module MeterPanel =
         form.Children.Add(row [protocolLabel;protocols])
         form.Children.Add(row [label "HDLC 服务端地址";hdlc;label "Wrapper 服务端口";port;label "示例  LN · 主站 16 · 免密 · 网络端口另设"])
         form.Children.Add(row [label "表号";address;label "数值字节序";order;fe])
+        form.Children.Add mappingPanel
         form.Children.Add(row [verify;password;label "前 2 位是权限，后 6 位是密码（十六进制）";action "应用设置" apply])
         refresh()
-        row [toggle;summary],form,refresh
+        let scroll = ScrollViewer(Content=form,MaxHeight=280.)
+        row [toggle;summary],scroll,refresh
 
     let private editor (meter:Meter) report =
         let box = StackPanel(IsVisible=(meter.Rows.Length=0))
@@ -261,8 +264,15 @@ module MeterPanel =
                     use! stream = files[0].OpenReadAsync()
                     use reader = new StreamReader(stream)
                     let! json = reader.ReadToEndAsync()
-                    let count = (MeterConfig.parseTable json).Count
-                    ask $"导入这 {count} 个标识会替换现有的全部标识和值，并清空曲线历史。继续导入吗？" "替换并导入" (fun () ->
+                    let replacement = MeterConfig.parseTable json
+                    let count = replacement.Count
+                    let missing =
+                        meter.Options.Iec.Mappings |> Array.choose (fun m ->
+                            match replacement.TryGetValue m.Source with
+                            | true,r when Array.tryItem m.Field r.Types=Some m.Kind -> None
+                            | _ -> Some m.Ln)
+                    let impact = if missing.Length=0 then "" else "将失效的 OBIS："+String.concat "、" missing+"。"
+                    ask $"{impact}导入这 {count} 个标识会替换现有的全部标识和值，并清空曲线历史。继续导入吗？" "替换并导入" (fun () ->
                         meter.Import json
                         edit.IsVisible <- false
                         report $"已导入 {count} 个标识")

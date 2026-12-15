@@ -32,3 +32,18 @@ module Obis =
         | 27 -> "W" | 28 -> "VA" | 29 -> "var" | 30 -> "Wh"
         | 33 -> "A" | 35 -> "V" | 44 -> "Hz" | 255 -> "无量纲"
         | n -> $"单位 {n}"
+
+    let validLn (name:string) =
+        not (isNull name) && name.Split('.').Length=6 &&
+        (name.Split('.') |> Array.forall (fun x -> match Byte.TryParse x with true,b -> string b=x | _ -> false))
+    let validate (items:Mapping[]) =
+        let names = Collections.Generic.HashSet<string>(common |> Seq.map _.Ln)
+        names.Add "0.0.1.0.0.255" |> ignore
+        for m in items do
+            if isNull(box m) || not (validLn m.Ln) then invalidOp "OBIS 应为 6 段 0 至 255 的数字。"
+            if not (names.Add m.Ln) then invalidOp $"OBIS {m.Ln} 重复或已保留。"
+            if String.IsNullOrWhiteSpace m.Label then invalidOp "请填写对象名称。"
+            Values.size m.Kind |> ignore
+            if Values.identifier m.Source<>m.Source || m.Field<0 || m.Field>=188 then invalidOp "标识或字段序号无效。"
+            if m.Class<>1 && m.Class<>3 || (m.Class=3 && m.Kind.StartsWith "Hex") then invalidOp "Register 只能绑定数值字段。"
+            if m.Scale< -16 || m.Scale>16 || m.Unit<0 || m.Unit>255 then invalidOp "请检查倍率指数和单位编号。"
