@@ -342,6 +342,10 @@ let highClient mode (m:Master) =
     c.Authentication <- enum<Authentication> m.Auth
     c.Password <- password
     c.Ciphering.SystemTitle <- Convert.FromHexString m.Caller
+    if Access.needsKeys m then
+        c.Ciphering.BlockCipherKey <- (Access.unlock m.BlockKey).Value
+        c.Ciphering.AuthenticationKey <- (Access.unlock m.AuthKey).Value
+        c.Ciphering.InvocationCounter <- 1u
     c
 
 let handshake tcp (c:GXDLMSSecureClient) =
@@ -385,3 +389,39 @@ let staleChallenge () =
     let fresh = associate()
     Assert.Equal(0uy,(server.Handle fresh).Value[3])
     Assert.Equal(0xC4uy,(server.Handle get).Value[0])
+
+let keyed auth =
+    let key () = System.Security.Cryptography.RandomNumberGenerator.GetBytes 16 |> Access.protect
+    {secureMaster auth with BlockKey=key();AuthKey=key();Owner=Guid.NewGuid().ToString("N")} |> Counters.initialize
+
+[<Theory>]
+[<InlineData(InterfaceType.WRAPPER)>]
+[<InlineData(InterfaceType.HDLC)>]
+let gmac mode =
+    let m = keyed 5
+    use fleet = new Fleet(path())
+    let _,port = server fleet (highFile m)
+    use tcp = connect port
+    let c = highClient mode m
+    let run = handshake tcp c
+    let item = Objects.GXDLMSRegister(Cosem.energy)
+    Assert.Equal(1234,unbox<int> (run (c.Read(item,2))).Value)
+    Assert.Equal(1L,Counters.current m true)
+    Assert.Equal(1L,Counters.current m false)
+
+[<Fact>]
+let counterPersistence () =
+    let m = keyed 5
+    let challenge = Array.zeroCreate 16
+    let proof n = Wire.tlv 9uy (Gcm.gmac m false n challenge)
+    let bad = proof 999u
+    bad[10] <- bad[10] ^^^ 1uy
+    Assert.False(Gcm.verify m challenge bad)
+    Assert.True(Gcm.verify m challenge (proof 3u))
+    Assert.Throws<InvalidOperationException>(fun () -> Gcm.verify m challenge (proof 3u) |> ignore) |> ignore
+    let restored = JsonSerializer.Deserialize<Master>(JsonSerializer.Serialize m)
+    Assert.Equal(3L,Counters.current restored false)
+    Assert.Throws<InvalidOperationException>(fun () -> Counters.initialize {m with Owner="another"} |> ignore) |> ignore
+    let maxed = Counters.initialize {m with FirstSend=UInt32.MaxValue}
+    Assert.Equal(UInt32.MaxValue,Counters.next maxed)
+    Assert.Throws<InvalidOperationException>(fun () -> Counters.next m |> ignore) |> ignore

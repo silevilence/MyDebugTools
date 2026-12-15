@@ -30,8 +30,8 @@
 | [x] [07 用 ACTION 清零寄存器或执行自定义字段赋值](issues/07-register-actions.md) | 06 | 8、9、12、14、15 |
 | [x] [08 让 645 和 IEC 共用可走时、校时及移时的电表时钟](issues/08-meter-clock.md) | 03、05 | 9、10、12–15 |
 | [x] [09 用传统 HLS（AES）和 HLS-SHA256 完成双向认证](issues/09-hls-aes-sha256.md) | 05 | 3、11、12、15、16 |
-| 进行中 [10 用 HLS-GMAC 认证并在重连后拒绝旧报文](issues/10-hls-gmac.md) | 09 | 3、11、12、15、16 |
-| [11 用 Suite 0 保护读写和动作并拒绝篡改及重放](issues/11-suite0.md) | 07、08、10 | 11、13–17 |
+| [x] [10 用 HLS-GMAC 认证并在重连后拒绝旧报文](issues/10-hls-gmac.md) | 09 | 3、11、12、15、16 |
+| 进行中 [11 用 Suite 0 保护读写和动作并拒绝篡改及重放](issues/11-suite0.md) | 07、08、10 | 11、13–17 |
 | [12 迁移整表配置并完成多主站八种通信组合联调](issues/12-meter-migration.md) | 11 | 1–17 |
 
 ## 独立客户端互通

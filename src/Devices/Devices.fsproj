@@ -11,10 +11,12 @@
     <Compile Include="Trend.fs" />
     <Compile Include="MeterValues.fs" />
     <Compile Include="Access.fs" />
+    <Compile Include="Counters.fs" />
     <Compile Include="Obis.fs" />
     <Compile Include="MeterClock.fs" />
     <Compile Include="Meter.fs" />
     <Compile Include="Wire.fs" />
+    <Compile Include="Gcm.fs" />
     <Compile Include="Hdlc.fs" />
     <Compile Include="Cosem.fs" />
     <Compile Include="Dlms.fs" />

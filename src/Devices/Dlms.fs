@@ -78,16 +78,20 @@ type Association(meter:Meter,client:int) =
         let m = master.Value
         challenge <- None
         connected <- false
-        let secret = (Access.unlock m.Secret).Value
-        let expected = tlv 9uy (Access.proof m secret nonce peer true)
-        if Environment.TickCount64-since>30000L || not (CryptographicOperations.FixedTimeEquals(expected,request[13..])) then
+        let secret = Access.unlock m.Secret |> Option.defaultValue [||]
+        let verify () =
+            if m.Auth=5 then Gcm.verify m nonce request[13..]
+            else CryptographicOperations.FixedTimeEquals(tlv 9uy (Access.proof m secret nonce peer true),request[13..])
+        if Environment.TickCount64-since>30000L || not (verify()) then
             status "HLS 证明错误或挑战超时"
             Some [|0xC7uy;1uy;request[2];3uy;0uy|]
         else
-            let proof = Access.proof m secret peer nonce false
+            let proof =
+                if m.Auth=5 then Gcm.gmac m true (Counters.next m) peer
+                else Access.proof m secret peer nonce false
             connected <- true
             level <- 3
-            status "HLS 已双向认证"
+            status "HLS 已双向认证 · 业务明文"
             Some (Array.append [|0xC7uy;1uy;request[2];0uy;1uy;0uy|] (tlv 9uy proof))
 
     member _.Expired = Environment.TickCount64-last>60000L
@@ -123,7 +127,10 @@ type Association(meter:Meter,client:int) =
                 | Error code -> status "读取被拒绝，请检查对象与权限"; Some (Array.append head [|1uy;code|])
             | _ -> Some (hex "D80102")
         with
-        | :? InvalidOperationException | :? IndexOutOfRangeException | :? KeyNotFoundException -> None
+        | :? InvalidOperationException as e -> status e.Message;None
+        | :? IO.IOException | :? UnauthorizedAccessException | :? CryptographicException | :? FormatException ->
+            status "安全状态不可用，请检查密钥和计数记录";None
+        | :? IndexOutOfRangeException | :? KeyNotFoundException -> status "报文格式不完整";None
 
 type Iec(meter:Meter) =
     let hdlc = Hdlc.Server(meter,fun client -> Association(meter,client).Handle)

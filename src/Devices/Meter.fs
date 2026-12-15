@@ -206,7 +206,8 @@ type Meter(settings:ProtocolSettings,?now:unit -> int64) =
     member _.Configure value =
         lock gate (fun () ->
             if settings.Running() then invalidOp "请先关闭设备再修改电表设置"
-            let next = MeterConfig.validate value
+            let valid = MeterConfig.validate value
+            let next = {valid with Iec={valid.Iec with Masters=Array.map Counters.initialize valid.Iec.Masters}}
             let ticking = next.ClockEpoch<>0L
             if ticking<>running() then
                 match clock() with

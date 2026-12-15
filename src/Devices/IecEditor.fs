@@ -117,8 +117,18 @@ module IecEditor =
         let id = input "主站地址" 83.
         let caller = input "主站系统标题" 185.
         let responder = input "电表系统标题" 185.
-        let codes = [|0;1;2;6|]
-        let modes = [|"免密";"LLS";"High (AES-128)";"HLS-SHA256"|]
+        let block = input "全局加密密钥（Hex）" 205.
+        let authKey = input "认证密钥（Hex）" 205.
+        let tx = input "发送初值" 112.
+        let rx = input "接收初值" 112.
+        let counters = label ""
+        let owner =
+            meter.Options.Iec.Masters |> Array.tryPick (fun m -> if String.IsNullOrEmpty m.Owner then None else Some m.Owner)
+            |> Option.defaultWith (fun () -> Guid.NewGuid().ToString("N"))
+        block.PasswordChar <- '●'
+        authKey.PasswordChar <- '●'
+        let codes = [|0;1;2;6;5|]
+        let modes = [|"免密";"LLS";"High (AES-128)";"HLS-SHA256";"HLS-GMAC"|]
         let mode = choice "登录认证" modes
         let password = input "测试密码" 150.
         password.PasswordChar <- '●'
@@ -130,18 +140,41 @@ module IecEditor =
             responder.Text <- current.Responder
             mode.SelectedIndex <- Array.findIndex ((=) current.Auth) codes
             password.Text <- ""
+            block.Text <- ""
+            authKey.Text <- ""
+            tx.Text <- string current.FirstSend
+            rx.Text <- string current.FirstReceive
+            counters.Text <-
+                if current.Registered && not (Access.missing current) then
+                    try $"已发至 {Counters.current current true} · 已收至 {Counters.current current false}"
+                    with _ -> "无法恢复计数，请更换安全配置。"
+                else "初次使用时设定收发计数，不能回退。"
         let capture () =
             let client = number id 1 65535
             let auth = codes[mode.SelectedIndex]
             let secret =
-                if auth=0 then ""
+                if auth=0 || auth=5 then ""
                 elif not (String.IsNullOrEmpty password.Text) then
                     let raw = Text.Encoding.UTF8.GetBytes password.Text
                     if raw.Length>64 then invalidOp "请使用不超过 64 字节的测试密码。"
                     Access.protect raw
                 elif current.Client=client && current.Auth=auth then current.Secret
                 else ""
-            let m = {Client=client;Auth=auth;Secret=secret;Caller=string caller.Text;Responder=string responder.Text}
+            let key (field:TextBox) existing =
+                if auth<>5 then ""
+                elif String.IsNullOrEmpty field.Text then existing
+                elif Access.validHex 16 field.Text then Access.protect (Convert.FromHexString field.Text)
+                else invalidOp "密钥应为 32 位十六进制。"
+            let counter (field:TextBox) =
+                match UInt32.TryParse field.Text with
+                | true,n -> n
+                | _ -> invalidOp "计数初值为 0 至 4294967295。"
+            let encryption = key block current.BlockKey
+            let same = Access.unlock encryption=Access.unlock current.BlockKey && caller.Text=current.Caller && responder.Text=current.Responder
+            let m =
+                {Client=client;Auth=auth;Secret=secret;Caller=string caller.Text;Responder=string responder.Text
+                 BlockKey=encryption;AuthKey=key authKey current.AuthKey;Owner=owner;Registered=same && current.Registered
+                 FirstSend=counter tx;FirstReceive=counter rx}
             if auth=2 && (Access.unlock secret |> Option.map Array.length)<>Some 16 then invalidOp "High 需要 16 字节的测试密码。"
             if Access.missing m then invalidOp "请补填测试凭据。"
             m
@@ -149,7 +182,10 @@ module IecEditor =
             let hint = if Access.missing m then " · 缺少凭据" else ""
             $"{m.Client} · {modes[Array.findIndex ((=) m.Auth) codes]}{hint}"
         editor "主站" meter.Options.Iec.Masters describe
-            [row [id;mode;password];row [caller;responder];label "High 用 16 字节密码，SHA256 还需填写两个系统标题（各 16 位十六进制）。";label "编辑时留空保留原密码。密码仅在本机保存，复制或迁移后请补填。"]
+            [row [id;mode;password];row [caller;responder];row [block;authKey]
+             row [label "发送初值";tx;label "接收初值";rx;counters]
+             label "GMAC 的密钥各 32 位十六进制，系统标题各 16 位。"
+             label "High 用 16 字节密码，SHA256 还需填写两个系统标题（各 16 位十六进制）。";label "编辑时留空保留原密码。密码仅在本机保存，复制或迁移后请补填。"]
             load capture (fun others m -> Access.validateMasters (Array.append others [|m|])) report
 
     let methods (meter:Meter) report =
