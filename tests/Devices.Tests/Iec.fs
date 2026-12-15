@@ -186,7 +186,7 @@ let mappedField () =
 
 let testSecret = Text.Encoding.ASCII.GetBytes "test-lls"
 let lls () =
-    let m = {Client=17;Auth=1;Secret=Access.protect testSecret}
+    let m = {Access.guest with Client=17;Auth=1;Secret=Access.protect testSecret}
     let iec = {initial.Options.Iec with Masters=[|Access.guest;m|];Rules=[|{Ln=Cosem.energy;Attribute=2;Read=2;Write=0}|]}
     {initial with Options={initial.Options with Iec=iec}}
 
@@ -325,3 +325,63 @@ let shiftTime () =
     Assert.True((m.Clock=Ok dt))
     Assert.Equal(0uy,Cosem.action m 1 8 Obis.clock 6 (Wire.hex "01100003"))
     Assert.True((m.Clock=Ok (dt.AddSeconds 3.)))
+
+let password = Text.Encoding.ASCII.GetBytes "test-credentials"
+let secureMaster auth =
+    {Access.guest with Client=18;Auth=int auth;Secret=Access.protect password
+                       Caller="4142434445464748";Responder="4D45544552303031"}
+
+let highFile (m:Master) =
+    let rule = {Ln=Cosem.energy;Attribute=2;Read=3;Write=0}
+    let iec = {initial.Options.Iec with Masters=[|m|];Rules=[|rule|]}
+    {initial with Options={initial.Options with Iec=iec}}
+
+let highClient mode (m:Master) =
+    let c = clientFor mode
+    c.ClientAddress <- m.Client
+    c.Authentication <- enum<Authentication> m.Auth
+    c.Password <- password
+    c.Ciphering.SystemTitle <- Convert.FromHexString m.Caller
+    c
+
+let handshake tcp (c:GXDLMSSecureClient) =
+    let run = login tcp c
+    c.ParseApplicationAssociationResponse((run (c.GetApplicationAssociationRequest())).Data)
+    run
+
+[<Theory>]
+[<InlineData(InterfaceType.WRAPPER,2)>]
+[<InlineData(InterfaceType.WRAPPER,6)>]
+[<InlineData(InterfaceType.HDLC,2)>]
+[<InlineData(InterfaceType.HDLC,6)>]
+let high mode auth =
+    let m = secureMaster auth
+    use fleet = new Fleet(path())
+    let _,port = server fleet (highFile m)
+    use tcp = connect port
+    let c = highClient mode m
+    let run = handshake tcp c
+    let item = Objects.GXDLMSRegister(Cosem.energy)
+    Assert.Equal(1234,unbox<int> (run (c.Read(item,2))).Value)
+    run (c.ReleaseRequest()) |> ignore
+
+[<Fact>]
+let staleChallenge () =
+    let m = secureMaster 6
+    let meter = Meter(settings (JsonSerializer.Serialize (highFile m)))
+    let server = Association(meter,m.Client)
+    let c = highClient InterfaceType.WRAPPER m
+    let associate () =
+        let aarq = (c.AARQRequest())[0]
+        let aare = (server.Handle aarq[8..]).Value
+        c.ParseAAREResponse(GXByteBuffer aare)
+        (c.GetApplicationAssociationRequest())[0] |> Array.skip 8
+    let old = associate()
+    let get = Wire.hex "C001C100030100010800FF0200"
+    Assert.Equal(0xD8uy,(server.Handle get).Value[0])
+    associate() |> ignore
+    Assert.Equal(3uy,(server.Handle old).Value[3])
+    Assert.Equal(0xD8uy,(server.Handle get).Value[0])
+    let fresh = associate()
+    Assert.Equal(0uy,(server.Handle fresh).Value[3])
+    Assert.Equal(0xC4uy,(server.Handle get).Value[0])

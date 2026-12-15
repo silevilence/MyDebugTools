@@ -5,9 +5,11 @@ open System.Collections.Generic
 open MyDebugTools.Contracts
 
 open Wire
+open System.Security.Cryptography
 
 type Association(meter:Meter,client:int) =
     let master = meter.Options.Iec.Masters |> Array.tryFind (fun m -> m.Client=client)
+    let mutable challenge : (byte[]*byte[]*int64) option = None
     let mutable level = 0
     let status message = meter.Diagnostic <- $"主站 {client} · {message}"
     let mutable connected = false
@@ -24,6 +26,7 @@ type Association(meter:Meter,client:int) =
                             [|0uy|];size count;data[offset..finish-1]])
     let associate request =
         transfer <- None
+        challenge <- None
         connected <- false
         let context = hex "060760857405080101"
         let reject = hex "6117A109060760857405080101A203020101A305A10302010D"
@@ -37,21 +40,55 @@ type Association(meter:Meter,client:int) =
                 | Some secret,Some supplied ->
                     Security.Cryptography.CryptographicOperations.FixedTimeEquals(tlv 0x80uy secret,supplied)
                 | _ -> false
+            | Some m when m.Auth>1 && not (Access.missing m) &&
+                          Map.tryFind 0x8Buy args=Some (Array.append (hex "608574050802") [|byte m.Auth|]) &&
+                          (m.Auth=2 || Map.tryFind 0xA6uy args=Some (tlv 4uy (hex m.Caller))) ->
+                let peer = (fields args[0xACuy])[0x80uy]
+                if peer.Length<8 || peer.Length>64 || (m.Auth=2 && peer.Length<>16) then false
+                else
+                    challenge <- Some(RandomNumberGenerator.GetBytes 16,peer,Environment.TickCount64)
+                    true
             | _ -> false
         if not authenticated || args[0xA1uy]<>context ||
            init.Length<>14 || init[..8]<>hex "01000000065F1F0400" || init[11] &&& 16uy=0uy || u16 init 12<64 then
             status "拒绝关联，请检查主站地址、认证方式或凭据"
             reject
         else
+            let m = master.Value
+            let auth =
+                match challenge with
+                | Some(nonce,_,_) ->
+                    status "等待 HLS 双向认证"
+                    let title = if m.Auth=2 then [||] else tlv 0xA4uy (tlv 4uy (hex m.Responder))
+                    Array.concat [hex "A305A10302010E";title;hex "880207808907608574050802";[|byte m.Auth|];tlv 0xAAuy (tlv 0x80uy nonce)]
+                | None ->
+                    level <- m.Auth+1
+                    status (if level=1 then "免密已关联" else "LLS 已认证")
+                    hex "A305A103020100"
             connected <- true
-            level <- master.Value.Auth+1
-            status (if level=1 then "免密已关联" else "LLS 已认证")
             let response = hex "0800065F1F040000001010000007"
             maxPdu <- min 4096 (u16 init 12)
             response[8] <- init[10] &&& 16uy
             response[9] <- init[11] &&& 0x19uy
             blocks <- response[8]<>0uy
-            tlv 0x61uy (Array.concat [tlv 0xA1uy context;hex "A203020100A305A103020100";tlv 0xBEuy (tlv 4uy response)])
+            tlv 0x61uy (Array.concat [tlv 0xA1uy context;hex "A203020100";auth;tlv 0xBEuy (tlv 4uy response)])
+
+    let authenticate (request:byte[]) =
+        let nonce,peer,since = challenge.Value
+        let m = master.Value
+        challenge <- None
+        connected <- false
+        let secret = (Access.unlock m.Secret).Value
+        let expected = tlv 9uy (Access.proof m secret nonce peer true)
+        if Environment.TickCount64-since>30000L || not (CryptographicOperations.FixedTimeEquals(expected,request[13..])) then
+            status "HLS 证明错误或挑战超时"
+            Some [|0xC7uy;1uy;request[2];3uy;0uy|]
+        else
+            let proof = Access.proof m secret peer nonce false
+            connected <- true
+            level <- 3
+            status "HLS 已双向认证"
+            Some (Array.append [|0xC7uy;1uy;request[2];0uy;1uy;0uy|] (tlv 9uy proof))
 
     member _.Expired = Environment.TickCount64-last>60000L
     member this.Handle (request:byte[]) =
@@ -62,6 +99,8 @@ type Association(meter:Meter,client:int) =
             | 0x60uy -> Some (associate request)
             | _ when not connected -> Some (hex "D80101")
             | 0x62uy -> connected <- false; status "已释放"; Some (hex "6303800100")
+            | 0xC3uy when challenge.IsSome && request[1]=1uy && request[3..12]=hex "000F0000280000FF0101" -> authenticate request
+            | _ when challenge.IsSome -> status "请先完成 HLS 认证";Some (hex "D80101")
             | 0xC3uy when request.Length>=13 && request[1]=1uy ->
                 let code = Cosem.action meter level (u16 request 3) (Cosem.ln request[5..10]) (int request[11]) request[12..]
                 if code<>0uy then status $"ACTION 被拒绝 · 结果 {code}"

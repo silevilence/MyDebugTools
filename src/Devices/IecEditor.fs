@@ -96,7 +96,7 @@ module IecEditor =
              label "源值按指定单位换算。例：220.1 V 选指数 -1、单位 35，报文值为 2201。"]
             load capture validate report
 
-    let levels = [|"禁止";"免密及以上";"LLS 及以上"|]
+    let levels = [|"禁止";"免密及以上";"LLS 及以上";"仅 HLS"|]
     let permissions (meter:Meter) report =
         let ln = input "权限目标 OBIS" 165.
         let attr = input "属性编号" 80.
@@ -115,7 +115,10 @@ module IecEditor =
 
     let masters (meter:Meter) report =
         let id = input "主站地址" 83.
-        let modes = [|"免密";"LLS"|]
+        let caller = input "主站系统标题" 185.
+        let responder = input "电表系统标题" 185.
+        let codes = [|0;1;2;6|]
+        let modes = [|"免密";"LLS";"High (AES-128)";"HLS-SHA256"|]
         let mode = choice "登录认证" modes
         let password = input "测试密码" 150.
         password.PasswordChar <- '●'
@@ -123,11 +126,13 @@ module IecEditor =
         let load item =
             current <- defaultArg item Access.guest
             id.Text <- string current.Client
-            mode.SelectedIndex <- current.Auth
+            caller.Text <- current.Caller
+            responder.Text <- current.Responder
+            mode.SelectedIndex <- Array.findIndex ((=) current.Auth) codes
             password.Text <- ""
         let capture () =
             let client = number id 1 65535
-            let auth = mode.SelectedIndex
+            let auth = codes[mode.SelectedIndex]
             let secret =
                 if auth=0 then ""
                 elif not (String.IsNullOrEmpty password.Text) then
@@ -136,14 +141,15 @@ module IecEditor =
                     Access.protect raw
                 elif current.Client=client && current.Auth=auth then current.Secret
                 else ""
-            let m = {Client=client;Auth=auth;Secret=secret}
+            let m = {Client=client;Auth=auth;Secret=secret;Caller=string caller.Text;Responder=string responder.Text}
+            if auth=2 && (Access.unlock secret |> Option.map Array.length)<>Some 16 then invalidOp "High 需要 16 字节的测试密码。"
             if Access.missing m then invalidOp "请补填测试凭据。"
             m
         let describe m =
             let hint = if Access.missing m then " · 缺少凭据" else ""
-            $"{m.Client} · {modes[m.Auth]}{hint}"
+            $"{m.Client} · {modes[Array.findIndex ((=) m.Auth) codes]}{hint}"
         editor "主站" meter.Options.Iec.Masters describe
-            [row [id;mode;password];label "编辑时留空保留原密码。密码仅在本机保存，复制或迁移后请补填。"]
+            [row [id;mode;password];row [caller;responder];label "High 用 16 字节密码，SHA256 还需填写两个系统标题（各 16 位十六进制）。";label "编辑时留空保留原密码。密码仅在本机保存，复制或迁移后请补填。"]
             load capture (fun others m -> Access.validateMasters (Array.append others [|m|])) report
 
     let methods (meter:Meter) report =
