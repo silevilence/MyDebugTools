@@ -53,11 +53,22 @@ module Read645 =
     let private parse (input:ParseInput) =
         let rest = input.Bytes.Slice input.Offset
         let mutable start = 0
-        while start<rest.Length && rest.Span[start]=0xFEuy do start <- start+1
+        while start<min 4 rest.Length && rest.Span[start]=0xFEuy do start <- start+1
         match Dlt645.frameSize (rest.Slice start) with
         | ValueSome 0 -> ParseStep.Unknown
-        | ValueSome n when start+n<=rest.Length -> describe start (rest.Slice(start,n).ToArray())
-        | ValueSome n -> ParseStep.NeedMore $"声明总长 {start+n}，实际 {rest.Length} 字节"
+        | ValueSome n ->
+            let total = start+n
+            if total<=rest.Length && rest.Span[total-1]=0x16uy then describe start (rest.Slice(start,n).ToArray())
+            else
+                let reliable i =
+                    match Dlt645.frameSize (rest.Slice i) with
+                    | ValueSome m when m>0 && i+m<=rest.Length && rest.Span[i+m-1]=0x16uy ->
+                        Dlt645.checksum (rest.Slice(i,m).ToArray()) (m-2)=rest.Span[i+m-2]
+                    | _ -> false
+                match Seq.tryFind reliable (seq {start+10..min (rest.Length-12) (start+267)}) with
+                | Some i -> ParseStep.Frame(fragment i ParseStatus.Error $"长度或结束符错误，声明总长 {total}，实际 {i} 字节")
+                | None when total<=rest.Length -> describe start (rest.Slice(start,n).ToArray())
+                | None -> ParseStep.NeedMore $"声明总长 {total}，实际 {rest.Length} 字节"
         | _ -> ParseStep.NeedMore "缺少完整的 645 帧头"
 
     let parser = definition Dlt645.definition.Id Dlt645.definition.Title false (fun _ -> parse)

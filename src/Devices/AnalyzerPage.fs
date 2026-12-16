@@ -200,8 +200,9 @@ type private AnalyzerPage(registry:IParserRegistry) =
         input.PropertyChanged.Add(fun e ->
             if e.Property=TextBox.TextProperty then
                 invalidate()
-                let n = string input.Text |> Seq.filter Char.IsAsciiHexDigit |> Seq.length
-                count.Text <- $"{n/2} 字节 · 支持空格、制表符与换行")
+                let bytes,error = Analysis.scan (string input.Text)
+                let hint = error |> Option.map snd |> Option.defaultValue "支持空格、制表符与换行"
+                count.Text <- $"{bytes.Length} 字节 · {hint}")
         input.KeyDown.Add(fun e ->
             if e.Key=Key.Enter && e.KeyModifiers=KeyModifiers.Control then e.Handled <- true; parse())
         picker.SelectionChanged.Add(fun _ -> invalidate(); clear())
