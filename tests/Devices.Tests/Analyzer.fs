@@ -73,3 +73,40 @@ let Messages () =
     Assert.Contains("密码",describe "6801000000000068D40137DD16")
     let block = read "6801000000000068910A333234353355435553550216"
     Assert.Contains("220.0",Analysis.copyFields block.Result)
+
+[<Fact>]
+let Isolation () =
+    let good = (read sample).Result
+    for broken in [fun () -> {good with Length=0}
+                   fun () -> {good with Length=99}
+                   fun () -> {good with Xml=Some "<broken>"}
+                   fun () -> failwith "do not disclose"] do
+        let parser = Analysis.definition "bad" "测试" false (fun _ input ->
+            ParseStep.Frame(if input.Offset=0 then good else broken()))
+        let report = analyze parser (sample+sample)
+        Assert.Equal(2,report.Frames.Length)
+        Assert.Equal(ParseStatus.Success,report.Frames[0].Result.Status)
+        Assert.Equal(ParseStatus.Error,report.Frames[1].Result.Status)
+        Assert.Contains("bad",report.Frames[1].Result.Summary)
+        Assert.DoesNotContain("disclose",report.Frames[1].Result.Summary)
+    use host = new Host()
+    let mutable registry = Unchecked.defaultof<IParserRegistry>
+    let register id reader =
+        let plugin =
+            {new IDesktopPlugin with
+                member _.Activate r =
+                    registry <- r :?> IParserRegistry
+                    registry.Register reader}
+        host.Add {Id=id;Title=id;Core=false;Create=fun () -> plugin}
+        host.Enable id
+    host.Add {Id=AnalyzerPoint.Page;Title="协议解析";Core=false;Create=fun () -> AnalyzerPlugin()}
+    host.Enable AnalyzerPoint.Page
+    register "v2" {Read645.parser with Id="v2";MinVersion=2;MaxVersion=2}
+    Assert.Contains("要求版本 2，实际版本 1",host.Mismatches("v2").Head)
+    Assert.Throws<InvalidOperationException>(fun () -> register "duplicate" Read645.parser) |> ignore
+    register "custom" {Read645.parser with Id="custom"}
+    let available () = registry.Available(AnalyzerPoint.Page,AnalyzerPoint.Parsers) |> Array.filter (fun (owner,_) -> owner="custom")
+    host.Disable AnalyzerPoint.Page
+    Assert.Empty(available())
+    host.Enable AnalyzerPoint.Page
+    Assert.Single(available()) |> ignore

@@ -1,6 +1,6 @@
 # 协议解析进度与验收清单
 
-2026-12-15 已整理[功能需求](spec.md)并拆分为 10 个实现任务。已通过 03 定向检查，统一验收待执行。
+2026-12-15 已整理[功能需求](spec.md)并拆分为 10 个实现任务。已通过 04 定向检查，统一验收待执行。
 
 2026-12-16 已完成 UI/UX 原型 [prototype.html](prototype.html)：单文件、无解析器实现，全部帧与结果为固定演示数据（校验字节按真实算法预生成），覆盖全部用户故事的界面与交互。实现界面时以它为基准。
 
@@ -10,7 +10,7 @@
 - [x] 1. 从工具入口离线解析单帧和连续多帧，支持原文定位、错误诊断和复制。
 - [x] 2. 复用 [0011](../0011-electric-meter/spec.md) 的 DL/T 645-2007 规则，按帧域、数据和说明展示双向报文。
 - [ ] 3. 复用 [0012](../0012-iec62056-meter/spec.md) 的 HDLC、Wrapper 和公共应用层，逐帧输出 XML。
-- [ ] 4. 通过有版本的协议解析扩展点接入第三方协议。
+- [x] 4. 通过有版本的协议解析扩展点接入第三方协议。
 - [ ] 5. 验证与模拟电表解码一致，且离线分析不产生副作用。
 
 ## 实现任务
@@ -22,7 +22,7 @@
 | [x] [01 从工具入口解析并复制 645 读请求](issues/01-645-read.md) | 无 | 1–4、8、9 |
 | [x] [02 连续解析多帧并定位坏帧、杂字节和残帧](issues/02-frame-stream.md) | [01](issues/01-645-read.md) | 1、3、6 |
 | [x] [03 解析 645 读写、读地址及正常和异常应答](issues/03-645-messages.md) | [01](issues/01-645-read.md) | 2–4、6、8 |
-| [04 用外部插件接入非电表协议并验证重载和错误隔离](issues/04-parser-plugins.md) | [02](issues/02-frame-stream.md) | 1、3、6、9 |
+| [x] [04 用外部插件接入非电表协议并验证重载和错误隔离](issues/04-parser-plugins.md) | [02](issues/02-frame-stream.md) | 1、3、6、9 |
 | [05 将 47 Wrapper 的关联、GET 和释放报文逐帧转成 XML](issues/05-wrapper-xml.md) | [02](issues/02-frame-stream.md)、[0012/01](../0012-iec62056-meter/issues/01-wrapper-read.md) | 1–3、5、6、8 |
 | [06 将 46 HDLC 链路帧和读表帧转成 XML 并与 47 对照](issues/06-hdlc-xml.md) | [05](issues/05-wrapper-xml.md)、[0012/02](../0012-iec62056-meter/issues/02-hdlc-read.md) | 2、3、5、6、8 |
 | [07 查看 HDLC 分段和应用层分块并核对重组来源](issues/07-segments-blocks.md) | [06](issues/06-hdlc-xml.md)、[0012/03](../0012-iec62056-meter/issues/03-obis-directory.md) | 1–3、5、6、8 |

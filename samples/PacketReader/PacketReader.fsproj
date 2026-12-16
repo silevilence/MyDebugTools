@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <SampleRevision Condition="'$(SampleRevision)' == ''">1</SampleRevision>
+    <AssemblyVersion>1.0.$(SampleRevision).0</AssemblyVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Plugin.fs" />
+    <ProjectReference Include="../../src/Contracts/Contracts.fsproj" />
+    <None Include="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

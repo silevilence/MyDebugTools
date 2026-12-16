@@ -3,6 +3,7 @@
   <Project Path="src/Host/Host.fsproj" />
   <Project Path="src/Desktop/MyDebugTools.fsproj" />
   <Folder Name="/samples/">
+    <Project Path="samples/PacketReader/PacketReader.fsproj" />
     <Project Path="samples/MeterReader/MeterReader.fsproj" />
     <Project Path="samples/Temperature/Temperature.fsproj" />
     <Project Path="samples/ThirdPartyTools/ThirdPartyTools.fsproj" />

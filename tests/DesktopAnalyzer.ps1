@@ -17,4 +17,42 @@ function Check-Analyzer {
     [void](Wait-Element '帧 2 · DL/T 645-2007 · 主站下行' $label)
     Invoke-Control '清空输入'
     if ($editor.Current.Value) { throw 'Clear failed' }
+    function Select-Reader($name) {
+        $picker = (Wait-Element '解析协议' ([Windows.Automation.ControlType]::ComboBox)).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $picker.Expand()
+        (Wait-Element $name ([Windows.Automation.ControlType]::ListItem)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $picker.Collapse()
+    }
+    $editor.SetValue('AA 2A')
+    Open-Manager
+    Invoke-Control '启用 工作台'
+    Open-Workbench
+    Set-Text '保留协议草稿'
+    $dir = Join-Path $work.FullName 'PacketReader'
+    foreach ($version in 1,2,3) {
+        Open-Manager
+        Build-Sample PacketReader $dir "-p:SampleRevision=$version"
+        if ($version -eq 1) {
+            Add-Directory $dir
+            Invoke-Control '启用 字节探针'
+        } else {
+            Invoke-Control '重新加载 字节探针'
+        }
+        [void](Wait-Element '停用 字节探针' $button)
+        Invoke-Control '协议解析' $menuItem
+        Select-Reader '单字节'
+        if ($editor.Current.Value -ne 'AA 2A') { throw 'Input lost on reload' }
+        Invoke-Control '解析'
+        [void](Wait-Element "v$version · 第 1 次 · 42" $label)
+    }
+    Select-Reader '单字节 XML'
+    Invoke-Control '解析'
+    [void](Wait-Element '复制 XML' $button)
+    Open-Workbench
+    if ((Wait-Element '' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne '保留协议草稿') { throw 'Draft lost' }
+    Open-Manager
+    Invoke-Control '停用 字节探针'
+    [void](Wait-Element '启用 字节探针' $button)
+    Invoke-Control '检查卸载'
+    [void](Wait-Element '已回收 3 个旧版本。仍待回收：无' $label)
 }

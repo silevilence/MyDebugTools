@@ -47,6 +47,8 @@ type private AnalyzerPage(registry:IParserRegistry) =
     let notice = label ""
     let body = StackPanel(Spacing=8.)
     let directory = StackPanel(Spacing=6.)
+    let optionPanel = WrapPanel()
+    let mutable edits : (string * TextBox) list = []
     let mutable parsers : (string*ProtocolParser)[] = [||]
     let mutable job : CancellationTokenSource option = None
     let selected () = parsers |> Array.tryItem picker.SelectedIndex |> Option.map snd
@@ -63,6 +65,21 @@ type private AnalyzerPage(registry:IParserRegistry) =
         body.IsEnabled <- true
         body.Opacity <- 1.
         notice.Text <- ""
+    let showOptions () =
+        invalidate()
+        clear()
+        optionPanel.Children.Clear()
+        edits <- [
+            for parser in selected() |> Option.toList do
+                for spec in parser.Options do
+                    let box = TextBox(Width=230.,FontFamily=mono) |> named spec.Label
+                    if spec.Secret then box.PasswordChar <- '●'
+                    box.PropertyChanged.Add(fun e -> if e.Property=TextBox.TextProperty then invalidate(); clear())
+                    optionPanel.Children.Add(row [label spec.Label;box])
+                    yield spec.OptionKey,box ]
+        optionPanel.IsVisible <- not edits.IsEmpty
+        if not edits.IsEmpty then
+            optionPanel.Children.Add(button "清除参数" (fun () -> for _,box in edits do box.Text <- ""))
     let locate (frame:LocatedFrame) start size =
         let first,last = frame.Range start size
         input.Focus() |> ignore
@@ -176,10 +193,11 @@ type private AnalyzerPage(registry:IParserRegistry) =
             job <- Some c
             notice.Text <- "解析中…"
             let text = string input.Text
+            let options = edits |> List.map (fun (key,box) -> key,string box.Text) |> Map.ofList
             let token = c.Token
             task {
                 try
-                    let! report = Task.Run(fun () -> Analysis.run parser Map.empty token text)
+                    let! report = Task.Run(fun () -> Analysis.run parser options token text)
                     if not token.IsCancellationRequested then render parser.Title report
                 finally
                     if not token.IsCancellationRequested then job <- None
@@ -189,7 +207,7 @@ type private AnalyzerPage(registry:IParserRegistry) =
         let run = button "解析" parse |> accent
         let reset = button "清空输入" (fun () -> input.Text <- ""; invalidate(); clear())
         let controls = WorkspaceUi.commandLine (row [reset;count]) (row [label "Ctrl+Enter";run])
-        let card = stack [row [label "解析协议";picker];input;controls]
+        let card = stack [row [label "解析协议";picker];input;optionPanel;controls]
         let page = stack [
             row [WorkspaceUi.title "协议解析";label "离线解析 · 不连接设备"]
             WorkspaceUi.surface card
@@ -205,7 +223,7 @@ type private AnalyzerPage(registry:IParserRegistry) =
                 count.Text <- $"{bytes.Length} 字节 · {hint}")
         input.KeyDown.Add(fun e ->
             if e.Key=Key.Enter && e.KeyModifiers=KeyModifiers.Control then e.Handled <- true; parse())
-        picker.SelectionChanged.Add(fun _ -> invalidate(); clear())
+        picker.SelectionChanged.Add(fun _ -> showOptions())
     member _.Reload() =
         let previous = selected() |> Option.map _.Id
         invalidate()
@@ -218,6 +236,7 @@ type private AnalyzerPage(registry:IParserRegistry) =
                                     directory.Children.Add(label $"{p.Id} · {p.Title} · {source} · v{p.MinVersion}–{p.MaxVersion} · {kind} · 已启用")
                                     yield p.Title|]
         picker.SelectedIndex <- parsers |> Array.tryFindIndex (fun (_,p) -> Some p.Id=previous) |> Option.defaultValue 0
+        showOptions()
     member _.Root = root
     member _.Cancel() = job |> Option.iter (fun c -> c.Cancel())
 
