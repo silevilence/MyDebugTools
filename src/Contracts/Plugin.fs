@@ -192,6 +192,7 @@ module AnalyzerPoint =
     let Page = "protocol.analyzer"
     [<Literal>]
     let Parsers = "parser"
+    let BuiltinIds = Set.ofList ["dlt645.2007";"iec46";"iec47"]
     [<Literal>]
     let Version = 1
 

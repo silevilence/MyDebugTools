@@ -99,7 +99,10 @@ module ReadIec =
                     let info = h.Info
                     let p = at+3
                     doc.Summary <- kind
+                    if kind="SNRM" || kind="DISC" then doc.Direction <- "客户端请求"
+                    elif kind="UA" || kind="DM" then doc.Direction <- "服务端应答"
                     field doc.Root "Segmented" 1 1 h.Segmented
+                    field doc.Root "PollFinal" at 1 ((c >>> 4) &&& 1)
                     doc.Field "目的地址" "Destination" 3 (h.SourceAt-3) h.Destination
                     doc.Field "源地址" "Source" h.SourceAt (at-h.SourceAt) h.Source
                     doc.Field "控制域" "Control" at 1 kind
@@ -112,7 +115,8 @@ module ReadIec =
                         if not ok then doc.Issue ParseStatus.Error pos 2 $"{title} 期望 {Analysis.hex expected}，实收 {Analysis.hex raw[pos..pos+1]}"
                         ok
                     let headerOk = info.Length=0 || verify "HCS" (at+1) h.Hcs
-                    let valid = verify "FCS" (n-3) h.Fcs && headerOk
+                    let actual = raw[n-3..n-2]
+                    let valid = actual=h.Fcs && headerOk
                     if not valid then
                         reset()
                         doc.Sensitive <- info.Length>0
@@ -123,6 +127,7 @@ module ReadIec =
                         reset()
                         if info.Length>0 then doc.Field "协商参数" "Parameters" p info.Length (Analysis.hex info)
                     elif info.Length>0 then doc.Field "信息域" "Information" p info.Length (Analysis.hex info)
+                    verify "FCS" (n-3) h.Fcs |> ignore
                 with :? System.InvalidOperationException as e ->
                     reset()
                     doc.Issue ParseStatus.Error 3 (n-6) e.Message

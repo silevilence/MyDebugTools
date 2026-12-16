@@ -108,6 +108,7 @@ let Isolation () =
     let available () = registry.Available(AnalyzerPoint.Page,AnalyzerPoint.Parsers) |> Array.filter (fun (owner,_) -> owner="custom")
     host.Disable AnalyzerPoint.Page
     Assert.Empty(available())
+    Assert.Throws<InvalidOperationException>(fun () -> register "squatter" Read645.parser) |> ignore
     host.Enable AnalyzerPoint.Page
     Assert.Single(available()) |> ignore
 
@@ -272,3 +273,67 @@ let Suite0 () =
             Assert.DoesNotContain("Decrypted",decode options packet[..packet.Length-2])
             packet[packet.Length-1] <- packet[packet.Length-1] ^^^ 1uy
             Assert.Contains("校验失败",decode options packet)
+
+[<Fact>]
+let Recovery () =
+    let damaged = sample.Replace("04","14")
+    let result = analyze Read645.parser (damaged+sample)
+    Assert.Equal(2,result.Frames.Length)
+    Assert.Equal(ParseStatus.Error,result.Frames[0].Result.Status)
+    Assert.Equal(ParseStatus.Success,result.Frames[1].Result.Status)
+    let partial = single ReadIec.wrapper (wrap "6002A100")
+    Assert.Equal(ParseStatus.Error,partial.Result.Status)
+    let segmented = segment true "30" "E6E600C812300000000755"+segment false "32" "000000000000000000000000"
+    let encrypted = (analyze ReadIec.hdlc segmented).Frames[1]
+    Assert.Equal(ParseStatus.Partial,encrypted.Result.Status)
+    let request = wrap ("C003C102"+SetTests.descriptor+SetTests.descriptor)
+    let response = (wrap "C402C1010000000100070200112A001107").Replace("000100100001","000100010010")
+    let doc = xml (analyze ReadIec.wrapper (request+response)).Frames[1]
+    Assert.Contains(">42<",doc)
+    Assert.Contains(">7<",doc)
+
+[<Fact>]
+let OfflineDuringAuthenticatedSession () =
+    use profile = IecTests.isolatedProfile()
+    let m = Counters.initialize {IecTests.keyed 6 with Suite0=true}
+    use fleet = new MyDebugTools.Devices.Fleet(DeviceTests.path())
+    let device,port = IecTests.server fleet (IecTests.securedFile m)
+    use tcp = IecTests.connect port
+    let client = IecTests.highClient Gurux.DLMS.Enums.InterfaceType.WRAPPER m
+    let run = IecTests.handshake tcp client
+    let register = Gurux.DLMS.Objects.GXDLMSRegister(Cosem.energy)
+    let actual () = unbox<int> (run (client.Read(register,2))).Value
+    let original = actual()
+    let requests = [IecTests.setInt client Cosem.energy 99;register.Reset client]
+    let key s = Access.unlock s |> Option.get |> Convert.ToHexString
+    let parameters = Map.ofList ["title",m.Caller;"block",key m.BlockKey;"auth",key m.AuthKey]
+    let state () =
+        (device.Running,device.Summary,device.Sent,device.Received,device.LogVersion,
+         device.Get("Settings:devices.meter"),Counters.current m true,Counters.current m false)
+    DeviceTests.wait (fun () -> device.Sent>=3L)
+    let initial = state()
+    for _ in 1..2 do
+        for packet in requests |> Array.concat do
+            let frame = Analysis.run ReadIec.wrapper parameters CancellationToken.None (Convert.ToHexString packet)
+            Assert.Contains("Decrypted",xml (Array.exactlyOne frame.Frames))
+        for parser,pack in modes do
+            for apdu in [MeterInterop.set;MeterInterop.reset;"C301C100080000010000FF0601100078"] do
+                single parser (pack apdu) |> xml |> ignore
+    Assert.True((initial=state()))
+    Assert.Equal(original,actual())
+
+[<Fact>]
+let PartiallyKnownFrames () =
+    for request in ["6801000000000068110434343434B616";"68010000000000681F00F016"] do
+        let frame = read request
+        Assert.Equal(ParseStatus.Partial,frame.Result.Status)
+        Assert.Contains("校验成功",Analysis.copyFields frame.Result)
+        Assert.Contains("未知",frame.Result.Problems.Head.Message)
+    let phases = read "6801000000000068910A33323435335532555355F116"
+    Assert.Equal(ParseStatus.Partial,phases.Result.Status)
+    Assert.Contains("非法 BCD",phases.Result.Problems.Head.Message)
+    for v in ["220.0";"无法解码";"222.0"] do Assert.Contains(v,Analysis.copyFields phases.Result)
+    let get = wrap MeterInterop.get
+    let reply = "0001000100100009C401C10005000004D2"
+    let ambiguous = analyze ReadIec.wrapper (get+get+reply)
+    Assert.DoesNotContain("SourceFrame",xml ambiguous.Frames[2])

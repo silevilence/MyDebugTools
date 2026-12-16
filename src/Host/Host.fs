@@ -195,7 +195,8 @@ type Host() =
                             if parserPoints.ContainsKey key || not (parserDeclarations.TryAdd(key,(version,changed))) then
                                 invalidOp $"解析扩展点重复：{page}/{point}"
                         member _.Register p =
-                            if String.IsNullOrWhiteSpace p.Id || parsers.Exists(fun (_,v) -> v.Id=p.Id) || readers.Exists(fun v -> v.Id=p.Id) then
+                            if String.IsNullOrWhiteSpace p.Id || (id<>AnalyzerPoint.Page && AnalyzerPoint.BuiltinIds.Contains p.Id) ||
+                               parsers.Exists(fun (_,v) -> v.Id=p.Id) || readers.Exists(fun v -> v.Id=p.Id) then
                                 invalidOp $"解析器标识无效或重复：{p.Id}"
                             readers.Add p
                         member _.Available(page,point) =
@@ -282,7 +283,9 @@ type Host() =
                 relations[id] <-
                     [for page in additions -> page.Id],
                     [for p in offered -> p.PageId,p.Title + "（模拟协议）"
-                     for p in readers -> p.PageId,p.Title + "（协议解析器）"
+                     for p in readers do
+                         if not (additions.Exists(fun page -> page.Id=p.PageId)) then
+                             yield p.PageId,p.Title + "（协议解析器）"
                      for p in meters -> p.PageId,p.Title + "（电表协议）"
                      for tab in tabs -> tab.PageId, tab.Title + "（页签）"
                      for action in actions -> action.PageId, action.Title + "（菜单）"]

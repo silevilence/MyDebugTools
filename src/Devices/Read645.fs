@@ -92,7 +92,8 @@ module Read645 =
         | _ -> issue 8 1 operation
         let cs = n+10
         let expected = Dlt645.checksum frame cs
-        let valid = expected=frame[cs] && frame[cs+1]=0x16uy
+        let valid = expected=frame[cs] && frame[cs+1]=0x16uy && int frame[9]=n
+        if int frame[9]<>n then issue 9 1 $"长度错误，声明 {frame[9]}，实际 {n} 字节"
         let check = if valid then "校验成功" else "帧错误"
         add "校验码" cs 1 $"计算 {expected:X2} · {check}"
         add "结束符" (cs+1) 1 "应为 16H"
@@ -100,7 +101,8 @@ module Read645 =
         if frame[cs+1]<>0x16uy then issue (cs+1) 1 $"结束符期望 16，实收 {frame[cs+1]:X2}"
         let status = if not valid then ParseStatus.Error elif problems.Count>0 then ParseStatus.Partial else ParseStatus.Success
         ParseStep.Frame {
-            Length=frame.Length+prefix;Status=status;Direction=direction;Summary = $"{operation} · {address} · {check}"
+            Length=frame.Length+prefix;Status=status;Direction=direction
+            Summary = operation + (if response then " · "+flag else "") + $" · {address} · {check}"
             Fields=List.ofSeq fields;Xml=None;Problems=List.ofSeq problems;Sensitive=secret }
 
     let private parse (input:ParseInput) =
@@ -111,7 +113,9 @@ module Read645 =
         | ValueSome 0 -> ParseStep.Unknown
         | ValueSome n ->
             let total = start+n
-            if total<=rest.Length && rest.Span[total-1]=0x16uy then describe start (rest.Slice(start,n).ToArray())
+            if total<=rest.Length && rest.Span[total-1]=0x16uy &&
+               Dlt645.checksum (rest.Slice(start,n).ToArray()) (n-2)=rest.Span[total-2] then
+                describe start (rest.Slice(start,n).ToArray())
             else
                 let reliable i =
                     match Dlt645.frameSize (rest.Slice i) with
@@ -119,7 +123,10 @@ module Read645 =
                         Dlt645.checksum (rest.Slice(i,m).ToArray()) (m-2)=rest.Span[i+m-2]
                     | _ -> false
                 match Seq.tryFind reliable (seq {start+10..min (rest.Length-12) (start+267)}) with
-                | Some i -> ParseStep.Frame(fragment i ParseStatus.Error $"长度或结束符错误，声明总长 {total}，实际 {i} 字节")
+                | Some i when i>=start+12 && i<=total && rest.Span[i-1]=0x16uy ->
+                    describe start (rest.Slice(start,i-start).ToArray())
+                | Some i when i<=total -> ParseStep.Frame(fragment i ParseStatus.Error $"长度或结束符错误，声明总长 {total}，实际 {i} 字节")
+                | Some _ -> describe start (rest.Slice(start,n).ToArray())
                 | None when total<=rest.Length -> describe start (rest.Slice(start,n).ToArray())
                 | None -> ParseStep.NeedMore $"声明总长 {total}，实际 {rest.Length} 字节"
         | _ -> ParseStep.NeedMore "缺少完整的 645 帧头"

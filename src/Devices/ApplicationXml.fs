@@ -141,7 +141,12 @@ module internal ApplicationXml =
         check (outer.Count=1) "关联长度错误"
         let bytes = outer[data[0]]
         let args = fields bytes
-        if data[0]<=0x61uy then check (args.ContainsKey 0xA1uy) "缺少应用上下文"
+        if data[0]<=0x61uy then
+            check (args.ContainsKey 0xA1uy) "缺少应用上下文"
+            let context = args[0xA1uy]
+            check (context.Length=9 && context[..7]=hex "0607608574050801") "应用上下文标识无效"
+            if data[0]=0x60uy then check (args.ContainsKey 0xBEuy) "缺少关联协商数据"
+            else check (args.ContainsKey 0xA2uy && args.ContainsKey 0xA3uy) "关联结果或诊断缺失"
         let mechanism =
             match Map.tryFind 0x8Buy args |> Option.orElseWith (fun () -> Map.tryFind 0x89uy args) with
             | None when args.ContainsKey 0xACuy -> "未知"
@@ -191,7 +196,9 @@ module internal ApplicationXml =
                 if List.contains payload[0] protectedTags then
                     check (payload[0]=0x21uy || payload[0]=0x28uy) "未知的受保护协商数据"
                     protection options (fun _ -> invalidOp "协商数据无效") inner (pos+size-payload.Length) payload
-                else inner.SetValue(Convert.ToHexString payload)
+                else
+                    check (payload.Length>=14 && payload[0]=(if data[0]=0x60uy then 1uy else 8uy)) "协商数据不完整"
+                    inner.SetValue(Convert.ToHexString payload)
                 parent.Add inner
             else field parent name pos size (Convert.ToHexString b)
             i <- start+b.Length
@@ -238,7 +245,7 @@ module internal ApplicationXml =
         | 0uy -> exact data 13
         | 1uy -> exact data (value 0 parent offset data 13)
         | _ -> invalidOp "方法参数标志错误"
-        $"{cls}/{ln}/{methodId}"
+        $"{cls}/{ln}/{methodId}",(cls=15 && ln=Obis.directory && methodId=1)
 
     let setValues x offset (data:byte[]) pos (items:AttributeRequest.Attribute[]) listed =
         let count,start = if listed then AttributeRequest.length data pos else 1,pos
@@ -252,10 +259,19 @@ module internal ApplicationXml =
                     0xC1uy,"SetRequest";0xC5uy,"SetResponse";0xC3uy,"ActionRequest";0xC7uy,"ActionResponse"
                     0xC0uy,"GetRequest";0xC4uy,"GetResponse";0xD8uy,"ExceptionResponse"]
 
+    type Exchange = int*int*byte*byte
+    type Request = { Number:int; Target:string; Listed:bool; Authentication:bool }
+    let readResults parent offset data listed pos =
+        let count,start = if listed then AttributeRequest.length data pos else 1,pos
+        check (count>0) "GET 结果列表为空"
+        let mutable next = start
+        for _ in 1..count do next <- result parent offset data next
+        exact data next
+
     type Conversation(options) =
-        let mutable pending = Map.empty<int*int*byte*byte,(int*string) option>
-        let mutable blocks = Map.empty<int*int*byte*byte,ResizeArray<int*byte[]>>
-        let mutable writeTargets = Map.empty<int*int*byte*byte,AttributeRequest.Attribute[]*bool>
+        let mutable pending = Map.empty<Exchange,Request option>
+        let mutable blocks = Map.empty<Exchange,ResizeArray<int*byte[]>>
+        let mutable writeTargets = Map.empty<Exchange,AttributeRequest.Attribute[]*bool>
         member _.Reset() =
             writeTargets <- Map.empty
             pending <- Map.empty
@@ -292,8 +308,14 @@ module internal ApplicationXml =
                         let assembled = node "Reassembled"
                         attr assembled "SourceFrames" (parts |> Seq.map (fst >> string) |> String.concat ",")
                         if get then
-                            exact full (value 0 assembled Int32.MinValue full 0)
-                            pending <- pending.Remove((dst,src,0xC0uy,data[2]))
+                            let key = dst,src,0xC0uy,data[2]
+                            let request = Map.tryFind key pending |> Option.flatten
+                            for r in Option.toList request do
+                                attr assembled "SourceFrame" r.Number
+                                attr assembled "Target" r.Target
+                            if request |> Option.exists _.Listed then readResults assembled Int32.MinValue full true 0
+                            else exact full (value 0 assembled Int32.MinValue full 0)
+                            pending <- pending.Remove key
                         else
                             let items,listed = writeTargets[id]
                             writeTargets <- writeTargets.Remove id
@@ -342,18 +364,19 @@ module internal ApplicationXml =
                 let invoke = data[2]
                 field x "InvokeIdAndPriority" (offset+2) 1 (hexByte invoke)
                 let key = src,dst,tag,invoke
-                let remember target =
-                    pending <- Map.add key (if pending.ContainsKey key then None else Some(number,target)) pending
+                let listed = if tag=0xC1uy || tag=0xC5uy then data[1]>=4uy else data[1]=3uy
+                let remember (target,authentication) =
+                    let r = {Number=number;Target=target;Listed=listed;Authentication=authentication}
+                    pending <- Map.add key (if pending.ContainsKey key then None else Some r) pending
                 let pair () =
                     let request = dst,src,tag-4uy,invoke
                     match Map.tryFind request pending with
-                    | Some(Some(n,target)) ->
-                        attr x "SourceFrame" n
-                        attr x "Target" target
-                        if target=($"15/{Obis.directory}/1") && tag=0xC7uy then attr x "Meaning" "HLS 应答，未验证身份"
+                    | Some(Some r) when r.Listed=listed ->
+                        attr x "SourceFrame" r.Number
+                        attr x "Target" r.Target
+                        if r.Authentication then attr x "Meaning" "HLS 应答，未验证身份"
                     | _ -> ()
                     pending <- Map.remove request pending
-                let listed = if tag=0xC1uy || tag=0xC5uy then data[1]>=4uy else data[1]=3uy
                 if tag=0xC3uy then
                     remember (action x offset data)
                 elif tag=0xC7uy then
@@ -390,12 +413,10 @@ module internal ApplicationXml =
                         writeTargets <- writeTargets.Add(key,(items,listed))
                         this.ReadBlock x number src dst offset data finish
                     else setValues x offset data finish items listed
-                    remember target
+                    remember (target,false)
                 else
-                    let count,start = if listed then AttributeRequest.length data 3 else 1,3
-                    let mutable next = start
-                    for _ in 1..count do next <- result x offset data next
-                    exact data next
+                    blocks <- blocks.Remove key
+                    readResults x offset data listed 3
                     pair()
             | _ -> attr x "Raw" (Convert.ToHexString data)
             x,direction
@@ -411,6 +432,7 @@ module internal ApplicationXml =
         member _.Root = root
         member _.Sensitive with get() = sensitive and set v = sensitive <- v
         member _.Summary with set v = summary <- v
+        member _.Direction with set v = direction <- v
         member _.Field title tag pos size (v:obj) =
             let text = Analysis.hex raw[pos..pos+size-1]
             let el = child root tag pos size v
@@ -420,19 +442,23 @@ module internal ApplicationXml =
             if status<>ParseStatus.Error then status <- state
             errors.Add {At=pos;Count=length;Message=reason}
             field root "Diagnostic" pos length reason
+        member private this.Check (app:XElement) pos length =
+            for e in app.DescendantsAndSelf() do
+                for name,state in ["Incomplete",ParseStatus.Partial;"Failure",ParseStatus.Error] do
+                    let diagnostic = e.Attribute(XName.Get name)
+                    if not (isNull diagnostic) then this.Issue state pos length diagnostic.Value
         member this.Application (conversation:Conversation) number src dst pos (data:byte[]) =
             sensitive <- data.Length>0 && data[0]=0x60uy
             let payload = span (node "Payload") pos data.Length
             root.Add payload
+            let text = if sensitive then "••••" else Analysis.hex data
+            rows.Add {Name=(if name="Wrapper" then "载荷" else "信息域");Start=pos;Length=data.Length;Data=text;Note="应用层报文 · 详见 XML"}
             try
                 let app,dir = conversation.Decode number src dst pos data
                 direction <- dir
                 summary <- app.Name.LocalName
                 payload.Add app
-                for e in app.DescendantsAndSelf() do
-                    for name,state in ["Incomplete",ParseStatus.Partial;"Failure",ParseStatus.Error] do
-                        let diagnostic = e.Attribute(XName.Get name)
-                        if not (isNull diagnostic) then this.Issue state pos data.Length diagnostic.Value
+                this.Check app pos data.Length
                 if summary="Unknown" then this.Issue ParseStatus.Partial pos data.Length $"未知应用服务 {data[0]:X2}"
             with ex ->
                 conversation.Reset()
@@ -452,6 +478,7 @@ module internal ApplicationXml =
                 root.Add assembled
                 direction <- dir
                 summary <- "链路重组 · "+app.Name.LocalName
+                this.Check app pos length
                 if app.Name.LocalName="Unknown" then this.Issue ParseStatus.Partial pos length "重组后服务未知"
             with _ ->
                 conversation.Reset()

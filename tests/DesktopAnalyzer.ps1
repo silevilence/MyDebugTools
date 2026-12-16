@@ -1,4 +1,10 @@
 function Check-Analyzer {
+    if ($env:MYDEBUGTOOLS_TEST_EVIDENCE) {
+        . "$PSScriptRoot/DesktopUx.ps1"
+        Initialize-UxCapture
+        $dpi = [MyDebugTools.Tests.UxWindow]::GetDpiForWindow($window.Current.NativeWindowHandle)
+        Resize-TestWindow 1120 930
+    }
     Invoke-Control '启用并打开协议解析'
     $editor = (Wait-Element '十六进制报文' $edit).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     $sample = '68 39 02 50 79 08 13 68 11 04 33 32 35 33 D1 16'
@@ -8,6 +14,7 @@ function Check-Analyzer {
     [void](Wait-Element '计算 D1 · 校验成功' $label)
     [void](Wait-Element '复制字段列表' $button)
     [void](Wait-Element '复制原文' $button)
+    if ($env:MYDEBUGTOOLS_TEST_EVIDENCE) { Snapshot 'analyzer-fields' }
     Invoke-Control '地址域 39 02 50 79 08 13'
     [void](Wait-Element '已定位 · 字节 1–6 · 原文第 4 个字符' $label)
     $editor.SetValue($sample.Replace('D1','D0')+$sample)
@@ -22,6 +29,16 @@ function Check-Analyzer {
         $picker.Expand()
         (Wait-Element $name ([Windows.Automation.ControlType]::ListItem)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         $picker.Collapse()
+    }
+    foreach ($case in @(
+        @('IEC 62056-47（Wrapper）','000100100001000DC001C1000100002A0000FF0200'),
+        @('IEC 62056-46（HDLC）','7EA0190321326FD8E6E600C001C1000100002A0000FF020012807E')
+    )) {
+        Select-Reader $case[0]
+        $editor.SetValue($case[1]+$case[1])
+        Invoke-Control '解析'
+        [void](Wait-Element '成功 2' $button)
+        [void](Wait-Element '复制 XML' $button)
     }
     $editor.SetValue('AA 2A')
     Open-Manager
@@ -55,4 +72,5 @@ function Check-Analyzer {
     [void](Wait-Element '启用 字节探针' $button)
     Invoke-Control '检查卸载'
     [void](Wait-Element '已回收 3 个旧版本。仍待回收：无' $label)
+    'PASS 0013 · offline frames, XML, stale results, reload twice, three old versions collected'
 }
