@@ -1,6 +1,7 @@
 namespace MyDebugTools.Devices.Analysis
 
 open System
+open System.Xml.Linq
 open MyDebugTools.Contracts
 
 type LocatedFrame = {
@@ -11,7 +12,8 @@ type LocatedFrame = {
     Result:ParsedFrame
     Range:int -> int -> int * int
 }
-type Report = { Frames:LocatedFrame[]; Error:(int * string) option }
+type ReassembledMessage = { Title:string; Sources:int[]; Document:string }
+type Report = { Frames:LocatedFrame[]; Reassembled:ReassembledMessage[]; Error:(int * string) option }
 
 module Analysis =
     let hex (bytes:byte[]) = BitConverter.ToString(bytes).Replace('-',' ')
@@ -31,7 +33,17 @@ module Analysis =
 
     let scan = LogInput.strict
 
-    let private validate (parser:ProtocolParser) (input:ParseInput) step =
+    // A final block can itself span HDLC frames. Keep only the complete inner value.
+    let private assembled (doc:XDocument) =
+        doc.Descendants(XName.Get "Reassembled")
+        |> Seq.tryLast
+        |> Option.map (fun node ->
+            let get key = node.Attribute(XName.Get key).Value
+            let service = get "Service"
+            let title = if get "Layer"="HDLC" then $"HDLC 分段 · {service}" else $"{service} 分块"
+            {Title=title;Sources=(get "SourceFrames").Split(',') |> Array.map int;Document=node.ToString()})
+
+    let private validate (messages:ResizeArray<ReassembledMessage>) (parser:ProtocolParser) (input:ParseInput) step =
         let remaining = input.Bytes.Length-input.Offset
         let invalid reason = ParseStep.Frame(fragment remaining ParseStatus.Error $"解析器 {parser.Id} · {reason}")
         match step with
@@ -44,7 +56,9 @@ module Analysis =
                 try
                     for xml in Option.toList f.Xml do
                         use reader = Xml.XmlReader.Create(new IO.StringReader(xml))
-                        Xml.Linq.XDocument.Load reader |> ignore
+                        let doc = XDocument.Load reader
+                        if f.Status=ParseStatus.Success && (parser.Id="iec46" || parser.Id="iec47") then
+                            assembled doc |> Option.iter messages.Add
                     step
                 with :? Xml.XmlException -> invalid "无效 XML"
         | _ -> step
@@ -52,6 +66,7 @@ module Analysis =
     let runWith mode (parser:ProtocolParser) options (cancellation:Threading.CancellationToken) (text:string) =
         cancellation.ThrowIfCancellationRequested()
         let frames = ResizeArray<LocatedFrame>()
+        let messages = ResizeArray<ReassembledMessage>()
         let allowed = parser.Options |> List.map _.OptionKey |> Set.ofList
         let settings = options |> Map.filter (fun key _ -> allowed.Contains key)
         let sessions = Collections.Generic.Dictionary<string,Lazy<ParseInput -> ParseStep>>()
@@ -70,7 +85,7 @@ module Analysis =
                 let range start count = positions[offset+start],positions[offset+start+count-1]+2
                 frames.Add {Number=frames.Count+1;Offset=total+offset;Log=log;Raw=bytes[offset..offset+result.Length-1];Result=result;Range=range}
             let parse input =
-                try beginRun.Value input |> validate parser input
+                try beginRun.Value input |> validate messages parser input
                 with
                 | :? OperationCanceledException when cancellation.IsCancellationRequested -> reraise()
                 | _ -> ParseStep.Frame(fragment (bytes.Length-input.Offset) ParseStatus.Error $"解析器 {parser.Id} 执行异常")
@@ -95,9 +110,9 @@ module Analysis =
             noise()
             total <- total+bytes.Length
         match LogInput.extract mode parser.Id cancellation text with
-        | Error e -> {Frames=[||];Error=Some e}
+        | Error e -> {Frames=[||];Reassembled=[||];Error=Some e}
         | Ok packets ->
             for packet in packets do read packet
-            {Frames=frames.ToArray();Error=None}
+            {Frames=frames.ToArray();Reassembled=messages.ToArray();Error=None}
 
     let run parser options token text = runWith InputMode.Auto parser options token text

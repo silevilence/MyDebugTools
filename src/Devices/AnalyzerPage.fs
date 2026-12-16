@@ -216,7 +216,17 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
             actions
             tabs
             content ]
-    let render protocol (report:Report) =
+    let combinedDetail jump (message:ReassembledMessage) =
+        let sources = WrapPanel()
+        sources.Children.Add(label "来源帧  ")
+        for number in message.Sources do
+            sources.Children.Add(button $"帧 {number}" (fun () -> jump number) |> quiet)
+        stack [
+            WorkspaceUi.section message.Title
+            sources
+            button "复制重组 XML" (fun () -> copy message.Document |> ignore)
+            SelectableTextBlock(Text=message.Document,FontFamily=mono,TextWrapping=TextWrapping.Wrap) ]
+    let render isIec protocol (report:Report) =
         clear()
         for at,msg in Option.toList report.Error do
             notice.Text <- msg
@@ -229,26 +239,46 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
             let filters = WrapPanel()
             let list = ListBox(MaxHeight=480.,VerticalAlignment=VerticalAlignment.Top) |> named "帧列表"
             let right = ContentControl(HorizontalContentAlignment=HorizontalAlignment.Stretch)
-            let mutable visible = frames
-            list.SelectionChanged.Add(fun _ ->
-                if list.SelectedIndex>=0 then right.Content <- detail protocol visible[list.SelectedIndex])
+            let messages = report.Reassembled
+            let rawTab = Button(Content = $"原始帧 {frames.Length}")
+            let combinedTab = Button(Content = $"重组报文 {messages.Length}",IsEnabled=(messages.Length>0))
+            let mutable show : int -> unit = ignore
+            list.SelectionChanged.Add(fun _ -> if list.SelectedIndex>=0 then show list.SelectedIndex)
             let listTitle = WorkspaceUi.section "帧列表"
+            let bind raw title (items:TextBlock[]) index display =
+                rawTab.Classes.Set("accent",raw)
+                combinedTab.Classes.Set("accent",not raw)
+                filters.IsVisible <- raw
+                listTitle.Text <- title
+                list.SelectedIndex <- -1
+                show <- display
+                list.ItemsSource <- items
+                list.SelectedIndex <- index
+                if index>0 then list.ScrollIntoView(index)
             let filter title (items:LocatedFrame[]) =
                 let chip = Button(Content = $"{title} {items.Length}")
-                let choose () =
+                let choose index =
                     for item in filters.Children do item.Classes.Set("accent",obj.ReferenceEquals(item,chip))
-                    list.SelectedIndex <- -1
-                    visible <- items
-                    listTitle.Text <- $"帧列表 · {items.Length}/{frames.Length}"
-                    list.ItemsSource <- items |> Array.map (fun f ->
+                    let labels = items |> Array.map (fun f ->
                         label $"#{f.Number}  {status f.Result.Status}\n{f.Offset} · {f.Result.Length} 字节\n{f.Result.Direction} {f.Result.Summary}")
-                    list.SelectedIndex <- 0
-                chip.Click.Add(fun _ -> choose())
+                    bind true $"帧列表 · {items.Length}/{frames.Length}" labels index (fun i ->
+                        right.Content <- detail protocol items[i])
+                chip.Click.Add(fun _ -> choose 0)
                 filters.Children.Add chip
                 choose
             let all = filter "全部" frames
             for kind,items in Array.groupBy (fun f -> f.Result.Status) frames do filter (status kind) items |> ignore
-            all()
+            let jump number =
+                let frame = frames[number-1]
+                all (number-1)
+                locate frame 0 frame.Raw.Length
+            rawTab.Click.Add(fun _ -> all 0)
+            combinedTab.Click.Add(fun _ ->
+                let labels = messages |> Array.mapi (fun i m ->
+                    label $"#{i+1}  {m.Title}\n{m.Sources.Length} 个来源帧")
+                bind false "重组报文" labels 0 (fun i -> right.Content <- combinedDetail jump messages[i]))
+            if isIec then body.Children.Add(row [rawTab;combinedTab])
+            all 0
             let split = Grid(ColumnDefinitions=ColumnDefinitions("190,*"),ColumnSpacing=10.)
             let panel = WorkspaceUi.surface right
             split.SizeChanged.Add(fun e ->
@@ -284,7 +314,8 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
                 try
                     try
                         let! report = work
-                        if not token.IsCancellationRequested then render parser.Title report
+                        if not token.IsCancellationRequested then
+                            render (parser.Id="iec46" || parser.Id="iec47") parser.Title report
                     with :? OperationCanceledException when token.IsCancellationRequested -> ()
                 finally
                     workers.Remove work |> ignore

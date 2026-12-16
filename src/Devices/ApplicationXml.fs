@@ -270,13 +270,13 @@ module internal ApplicationXml =
 
     type Conversation(options) =
         let mutable pending = Map.empty<Exchange,Request option>
-        let mutable blocks = Map.empty<Exchange,ResizeArray<int*byte[]>>
+        let mutable blocks = Map.empty<Exchange,ResizeArray<int[]*byte[]>>
         let mutable writeTargets = Map.empty<Exchange,AttributeRequest.Attribute[]*bool>
         member _.Reset() =
             writeTargets <- Map.empty
             pending <- Map.empty
             blocks <- Map.empty
-        member private _.ReadBlock (x:XElement) number src dst offset (data:byte[]) pos =
+        member private _.ReadBlock (x:XElement) (sources:int[]) src dst offset (data:byte[]) pos =
             let id = src,dst,data[0],data[2]
             let final,n = AttributeRequest.blockHeader data pos
             let get = data[0]=0xC4uy
@@ -298,7 +298,7 @@ module internal ApplicationXml =
                     blocks <- blocks.Remove id
                     attr x "Incomplete" "缺块、重复、乱序或调用不明确"
                 else
-                    parts.Add(number,part)
+                    parts.Add(sources,part)
                     if not final then
                         blocks <- blocks.Add(id,parts)
                         attr x "Incomplete" "等待后续应用块"
@@ -306,7 +306,10 @@ module internal ApplicationXml =
                         blocks <- blocks.Remove id
                         let full = parts |> Seq.map snd |> Array.concat
                         let assembled = node "Reassembled"
-                        attr assembled "SourceFrames" (parts |> Seq.map (fst >> string) |> String.concat ",")
+                        attr assembled "Layer" "DLMS"
+                        attr assembled "Service" (if get then "GET" else "SET")
+                        attr assembled "InvokeIdAndPriority" (hexByte data[2])
+                        attr assembled "SourceFrames" (parts |> Seq.collect fst |> Seq.map string |> String.concat ",")
                         if get then
                             let key = dst,src,0xC0uy,data[2]
                             let request = Map.tryFind key pending |> Option.flatten
@@ -325,7 +328,8 @@ module internal ApplicationXml =
                                 setValues assembled Int32.MinValue full finish targets true
                             else setValues assembled Int32.MinValue full 0 items listed
                         x.Add assembled
-        member this.Decode number src dst offset (data:byte[]) =
+        member this.Decode (sources:int[]) src dst offset (data:byte[]) =
+            let number = Array.last sources
             let tag = data[0]
             let name = services |> Map.tryFind tag |> Option.defaultValue "Unknown"
             let kind =
@@ -352,7 +356,7 @@ module internal ApplicationXml =
             match tag with
             | t when List.contains t protectedTags ->
                 attr x "ServiceTag" (hexByte t)
-                protection options (fun plain -> this.Decode number src dst Int32.MinValue plain |> fst) x offset data
+                protection options (fun plain -> this.Decode sources src dst Int32.MinValue plain |> fst) x offset data
             | 0x60uy | 0x61uy | 0x62uy | 0x63uy ->
                 this.Reset()
                 association options x offset data
@@ -397,12 +401,12 @@ module internal ApplicationXml =
                     if data[1]<>2uy then pair()
                 elif tag=0xC1uy && (data[1]=3uy || AttributeRequest.embeddedList data) then
                     if data[1]=4uy && data[4..7]=intBytes 1 then writeTargets <- writeTargets.Add(key,([||],true))
-                    this.ReadBlock x number src dst offset data 3
+                    this.ReadBlock x sources src dst offset data 3
                 elif tag<>0xC1uy && data[1]=2uy then
                     if tag=0xC0uy then
                         exact data 7
                         field x "BlockNumber" (offset+3) 4 (Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,3)))
-                    else this.ReadBlock x number src dst offset data 3
+                    else this.ReadBlock x sources src dst offset data 3
                 elif tag=0xC0uy || tag=0xC1uy then
                     if tag=0xC0uy then blocks <- blocks.Remove((dst,src,0xC4uy,invoke))
                     let items,finish = AttributeRequest.descriptors listed data 3
@@ -411,7 +415,7 @@ module internal ApplicationXml =
                     if tag=0xC0uy then exact data finish
                     elif data[1]=2uy || data[1]=5uy then
                         writeTargets <- writeTargets.Add(key,(items,listed))
-                        this.ReadBlock x number src dst offset data finish
+                        this.ReadBlock x sources src dst offset data finish
                     else setValues x offset data finish items listed
                     remember (target,false)
                 else
@@ -454,7 +458,7 @@ module internal ApplicationXml =
             let text = if sensitive then "••••" else Analysis.hex data
             rows.Add {Name=(if name="Wrapper" then "载荷" else "信息域");Start=pos;Length=data.Length;Data=text;Note="应用层报文 · 详见 XML"}
             try
-                let app,dir = conversation.Decode number src dst pos data
+                let app,dir = conversation.Decode [|number|] src dst pos data
                 direction <- dir
                 summary <- app.Name.LocalName
                 payload.Add app
@@ -469,11 +473,13 @@ module internal ApplicationXml =
                 summary <- "载荷损坏"
                 this.Issue ParseStatus.Error pos data.Length reason
                 if not sensitive then attr payload "Raw" (Convert.ToHexString data)
-        member this.Assembled (conversation:Conversation) number src dst pos length sources data =
+        member this.Assembled (conversation:Conversation) src dst pos length sources data =
             try
-                let app,dir = conversation.Decode number src dst Int32.MinValue data
+                let app,dir = conversation.Decode sources src dst Int32.MinValue data
                 let assembled = node "Reassembled"
-                attr assembled "SourceFrames" sources
+                attr assembled "Layer" "HDLC"
+                attr assembled "Service" app.Name.LocalName
+                attr assembled "SourceFrames" (String.Join(",",sources))
                 assembled.Add app
                 root.Add assembled
                 direction <- dir

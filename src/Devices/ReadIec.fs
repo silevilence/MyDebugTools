@@ -76,8 +76,8 @@ module ReadIec =
                         expected <- next
                         doc.Issue ParseStatus.Partial (p+skip) part.Length "等待后续 HDLC 分段"
                     else
-                        let sources = parts |> Seq.map (fst >> string) |> String.concat ","
-                        doc.Assembled session number src dst p part.Length sources (parts |> Seq.map snd |> Array.concat)
+                        let sources = parts |> Seq.map fst |> Seq.toArray
+                        doc.Assembled session src dst p part.Length sources (parts |> Seq.map snd |> Array.concat)
                         expected <- None
                         parts.Clear()
         fun (input:ParseInput) ->

@@ -387,3 +387,48 @@ let LogFormats () =
     let capture = (run (InputMode.Pattern "COM8 (.+)")).Frames |> Array.exactlyOne
     Assert.Equal(8,fst (capture.Range 0 1))
     Assert.Contains("COM8",capture.Log.Value)
+
+let blockA = "C402C1000000000100020500"
+let blockB = "C402C1010000000200030004D2"
+let nestedLog () =
+    [segment true "30" ("E6E700"+blockA[..13])
+     MeterInterop.hdlc 0x31 "" |> Convert.ToHexString
+     segment false "32" blockA[14..]
+     segment true "34" ("E6E700"+blockB[..13])
+     segment false "36" blockB[14..]]
+    |> List.map (fun frame -> "[15:30:10] COM1 RX → "+frame+" <end>")
+    |> String.concat "\n"
+
+[<Fact>]
+let NestedSources () =
+    let frames = (analyze ReadIec.hdlc (nestedLog())).Frames
+    let doc = xml frames[4] |> Xml.Linq.XDocument.Parse
+    let inner = doc.Descendants(Xml.Linq.XName.Get "Reassembled") |> Seq.last
+    Assert.Equal("1,3,4,5",inner.Attribute(Xml.Linq.XName.Get "SourceFrames").Value)
+    Assert.Contains("1234",inner.Value)
+
+[<Fact>]
+let AssembledMessages () =
+    let get parser text = (analyze parser text).Reassembled |> Array.exactlyOne
+    let nested = get ReadIec.hdlc (nestedLog())
+    Assert.Equal<int>([|1;3;4;5|],nested.Sources)
+    Assert.Contains("GET",nested.Title)
+    Assert.Contains("1234",nested.Document)
+    Assert.Equal("Reassembled",(Xml.Linq.XDocument.Parse nested.Document).Root.Name.LocalName)
+    let first = segment true "30" ("E6E600"+getB[..11])
+    let last = segment false "32" getB[12..]
+    let linkOnly = get ReadIec.hdlc (first+last)
+    Assert.Contains("HDLC",linkOnly.Title)
+    Assert.Contains("GetRequestNormal",linkOnly.Document)
+    let write = get ReadIec.wrapper (wrap SetTests.first+wrap SetTests.more+wrap SetTests.last)
+    Assert.Contains("SET",write.Title)
+    Assert.Contains("1235",write.Document)
+    let a,b = wrap blockA,wrap blockB
+    let two = analyze ReadIec.wrapper ("COM4: "+a+"\nCOM6: "+a+"\nCOM4: "+b+"\nCOM6: "+b)
+    Assert.Equal(2,two.Reassembled.Length)
+    Assert.Equal<int>([|1;3|],two.Reassembled[0].Sources)
+    Assert.Equal<int>([|2;4|],two.Reassembled[1].Sources)
+    for invalid in [a;a+a+b;b;"COM1: "+a+"\nCOM2: "+b] do
+        Assert.Empty((analyze ReadIec.wrapper invalid).Reassembled)
+    for invalid in [last;first+first+last;first+last[..last.Length-7]+"00007E"] do
+        Assert.Empty((analyze ReadIec.hdlc invalid).Reassembled)

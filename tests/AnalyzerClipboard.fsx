@@ -92,6 +92,22 @@ let check () =
             let xml = XDocument.Parse(copy "复制 XML")
             if xml.Root.Name.LocalName<>name || Seq.isEmpty (xml.Descendants(XName.Get "GetRequestNormal")) then
                 failwith "复制单帧 XML 失败"
+    let first = "000100010010000CC402C1000000000100020500"
+    let second = "000100010010000DC402C1010000000200030004D2"
+    editor.Text <- "[10:03:04] 接收 "+first+"\n[10:03:05] 接收 "+second
+    click "解析"
+    click "重组报文 1"
+    let assembled = XDocument.Parse(copy "复制重组 XML")
+    if assembled.Root.Name.LocalName<>"Reassembled" || assembled.Root.Value<>"1234" then failwith "重组数据错误"
+    click "帧 2"
+    if editor.SelectedText<>second then failwith "未定位到第二帧"
+    click "重组报文 1"
+    click "帧 1"
+    if editor.SelectedText<>first then failwith "未定位到第一帧"
+    editor.Text <- "RX "+first
+    click "解析"
+    click "全部 1"
+    if descendants() |> controls<Button> |> Seq.exists (fun b -> string b.Content="重组报文 1") then failwith "重组未清空"
     // Unloading must wait for the parser worker, including cleanup after cancellation.
     use started = new ManualResetEventSlim()
     use stopped = new ManualResetEventSlim()
@@ -117,7 +133,7 @@ let check () =
     if not stopped.IsSet then failwith "后台解析未停止"
     click "解析"
     if copy "复制原文"<>a then failwith "旧结果覆盖当前帧"
-    printfn "PASS 0013 · isolated clipboard, masked fields, four XML documents, worker cancellation"
+    printfn "PASS 0013 · isolated clipboard, log extraction, masked fields, XML, reassembly and source navigation, worker cancellation"
 
 let mutable failure = None
 let thread = Thread(ThreadStart(fun () -> try check() with e -> failure <- Some e))
