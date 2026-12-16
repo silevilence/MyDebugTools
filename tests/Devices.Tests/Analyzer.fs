@@ -110,3 +110,39 @@ let Isolation () =
     Assert.Empty(available())
     host.Enable AnalyzerPoint.Page
     Assert.Single(available()) |> ignore
+
+open System.Xml.Linq
+let getB = "C001C1000100002A0000FF0200"
+let wrap p = MeterInterop.wrapper p |> Convert.ToHexString
+let xml (frame:LocatedFrame) =
+    Assert.Equal(ParseStatus.Success,frame.Result.Status)
+    let doc = XDocument.Parse(frame.Result.Xml.Value)
+    doc.ToString()
+let checkB parser text =
+    let reference = Gurux.DLMS.GXDLMSTranslator().MessageToXml(Convert.FromHexString(text:string))
+    for value in ["GetRequestNormal";"C1";"00002A0000FF"] do Assert.Contains(value,reference)
+    let report = analyze parser (text+text)
+    Assert.Equal(2,report.Frames.Length)
+    for frame in report.Frames do
+        let document = xml frame
+        for value in ["GetRequestNormal";"C1";"00002A0000FF";"0.0.42.0.0.255";"ClassId";"AttributeId"] do
+            Assert.Contains(value,document)
+
+[<Fact>]
+let Wrapper () =
+    let parser = ReadIec.wrapper
+    checkB parser (wrap getB)
+    let decode = single parser
+    let doc = xml (decode (wrap getB))
+    for value in [">16<";">1<";">13<"] do Assert.Contains(value,doc)
+    Assert.DoesNotContain("FCS",doc)
+    for p in [MeterInterop.aarq;MeterInterop.release;"6303800100";"C401C10103";"C401C1000A033C2622"] do
+        xml (decode (wrap p)) |> ignore
+    let reply = "0001000100100009C401C10005000004D2"
+    Assert.DoesNotContain("OBIS",xml (decode reply))
+    let result = analyze parser (wrap MeterInterop.get+reply+wrap "C001"+wrap "FA"+wrap getB)
+    Assert.Contains("SourceFrame=\"1\"",xml result.Frames[1])
+    Assert.Equal(ParseStatus.Error,result.Frames[2].Result.Status)
+    Assert.Equal(ParseStatus.Partial,result.Frames[3].Result.Status)
+    Assert.Contains("Wrapper",result.Frames[2].Result.Xml.Value)
+    xml result.Frames[4] |> ignore

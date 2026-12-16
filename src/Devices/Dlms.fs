@@ -160,9 +160,10 @@ type Association(meter:Meter,client:int,?ticks:unit -> int64) =
             | Some(id,num,data,offset) when id=request[2] && intBytes num=request[3..] -> block id (num+1) data offset
             | _ -> status "GET 续块请求不匹配（19）。请核对调用标识和上一块的块号";Some [|0xC4uy;1uy;request[2];1uy;19uy|]
         | 0xC0uy when request.Length=13 && request[1]=1uy && request[12]=0uy ->
-            let name = Cosem.ln request[5..10]
-            let data = meter.WithLock(fun () -> read (u16 request 3) name (int request[11]))
-            if data[0]=0uy then status $"GET 已读取 {name} 属性 {request[11]}"
+            let targets,_ = AttributeRequest.descriptors false request 3
+            let a = targets[0]
+            let data = meter.WithLock(fun () -> read a.Class a.Name a.Index)
+            if data[0]=0uy then status $"GET 已读取 {a.Name} 属性 {a.Index}"
             readResponse request[2] 1uy data
         | 0xC0uy when request.Length>=4 && request[1]=3uy && transferFlags &&& 2uy<>0uy ->
             try
@@ -223,11 +224,10 @@ type Iec(meter:Meter) =
     let sessions = Dictionary<string*int,Association>()
     let wrapper source (input:ReadOnlyMemory<byte>) =
         let b = input.Span
-        if b[0]<>0uy || (b.Length>1 && b[1]<>1uy) then MeterFrame.Unrecognized
-        elif b.Length<8 then MeterFrame.Incomplete
-        else
-            let header = input.Slice(0,8).ToArray()
-            let client,target,n = u16 header 2,u16 header 4,u16 header 6
+        match wrapperHeader input with
+        | ValueSome None -> MeterFrame.Unrecognized
+        | ValueNone -> MeterFrame.Incomplete
+        | ValueSome (Some (client,target,n)) ->
             if n=0 || n>4096 then MeterFrame.Complete(8,fun () -> None)
             elif b.Length<8+n then MeterFrame.Incomplete
             else

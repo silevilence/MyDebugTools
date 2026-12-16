@@ -1,6 +1,6 @@
 # 协议解析进度与验收清单
 
-2026-12-15 已整理[功能需求](spec.md)并拆分为 10 个实现任务。已通过 04 定向检查，统一验收待执行。
+2026-12-15 已整理[功能需求](spec.md)并拆分为 10 个实现任务。已通过 05 定向检查，统一验收待执行。
 
 2026-12-16 已完成 UI/UX 原型 [prototype.html](prototype.html)：单文件、无解析器实现，全部帧与结果为固定演示数据（校验字节按真实算法预生成），覆盖全部用户故事的界面与交互。实现界面时以它为基准。
 
@@ -23,7 +23,7 @@
 | [x] [02 连续解析多帧并定位坏帧、杂字节和残帧](issues/02-frame-stream.md) | [01](issues/01-645-read.md) | 1、3、6 |
 | [x] [03 解析 645 读写、读地址及正常和异常应答](issues/03-645-messages.md) | [01](issues/01-645-read.md) | 2–4、6、8 |
 | [x] [04 用外部插件接入非电表协议并验证重载和错误隔离](issues/04-parser-plugins.md) | [02](issues/02-frame-stream.md) | 1、3、6、9 |
-| [05 将 47 Wrapper 的关联、GET 和释放报文逐帧转成 XML](issues/05-wrapper-xml.md) | [02](issues/02-frame-stream.md)、[0012/01](../0012-iec62056-meter/issues/01-wrapper-read.md) | 1–3、5、6、8 |
+| [x] [05 将 47 Wrapper 的关联、GET 和释放报文逐帧转成 XML](issues/05-wrapper-xml.md) | [02](issues/02-frame-stream.md)、[0012/01](../0012-iec62056-meter/issues/01-wrapper-read.md) | 1–3、5、6、8 |
 | [06 将 46 HDLC 链路帧和读表帧转成 XML 并与 47 对照](issues/06-hdlc-xml.md) | [05](issues/05-wrapper-xml.md)、[0012/02](../0012-iec62056-meter/issues/02-hdlc-read.md) | 2、3、5、6、8 |
 | [07 查看 HDLC 分段和应用层分块并核对重组来源](issues/07-segments-blocks.md) | [06](issues/06-hdlc-xml.md)、[0012/03](../0012-iec62056-meter/issues/03-obis-directory.md) | 1–3、5、6、8 |
 | [08 解析 SET、ACTION 及错误应答并验证不会改表](issues/08-set-action.md) | [06](issues/06-hdlc-xml.md)、[0012/07](../0012-iec62056-meter/issues/07-register-actions.md)、[0012/08](../0012-iec62056-meter/issues/08-meter-clock.md) | 2、3、5、6、8 |

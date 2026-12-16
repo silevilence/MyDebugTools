@@ -8,6 +8,13 @@ module Wire =
     let hex (s:string) = Convert.FromHexString s
     let word (n:int) = [|byte (n >>> 8); byte n|]
     let u16 (data:byte[]) i = int data[i]*256 + int data[i+1]
+    let wrapperHeader (input:ReadOnlyMemory<byte>) =
+        let b = input.Span
+        if b[0]<>0uy || (b.Length>1 && b[1]<>1uy) then ValueSome None
+        elif b.Length<8 then ValueNone
+        else
+            let header = input.Slice(0,8).ToArray()
+            ValueSome (Some (u16 header 2,u16 header 4,u16 header 6))
     let intBytes (n:int) = BitConverter.GetBytes(Net.IPAddress.HostToNetworkOrder n)
     let size n =
         if n<128 then [|byte n|]

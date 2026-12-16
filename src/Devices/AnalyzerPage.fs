@@ -121,8 +121,17 @@ type private AnalyzerPage(registry:IParserRegistry) =
                 if focus>=f.Start && focus-f.Start<f.Length then link.Background <- SolidColorBrush(Color.Parse "#406492EA")
                 content.Children.Add(tableRow (label f.Name) link (label f.Note))
             for xml in Option.toList r.Xml do
-                let doc = SelectableTextBlock(Text=xml,FontFamily=mono,TextWrapping=TextWrapping.Wrap)
-                content.Children.Add doc
+                let lines = xml.Split('\n')
+                for line in lines do
+                    let text = label (line.TrimEnd())
+                    text.FontFamily <- mono
+                    let m = Text.RegularExpressions.Regex.Match(line,"Offset=\"([0-9]+)\" Length=\"([0-9]+)\"")
+                    match Int32.TryParse m.Groups[1].Value,Int32.TryParse m.Groups[2].Value with
+                    | (true,at),(true,len) when len>0 && at<=r.Length-len ->
+                        let link = button text (fun () -> showRaw at len) |> quiet
+                        if focus>=at && focus-at<len then link.Background <- SolidColorBrush(Color.Parse "#406492EA")
+                        content.Children.Add link
+                    | _ -> content.Children.Add text
             if content.Children.Count=0 then content.Children.Add(label r.Summary)
         showRaw <- fun start size ->
             content.Children.Clear()
@@ -248,6 +257,7 @@ type AnalyzerPlugin() =
             let changed () = if page.IsValueCreated then page.Value.Reload()
             parsers.Publish(AnalyzerPoint.Page,AnalyzerPoint.Parsers,AnalyzerPoint.Version,changed)
             parsers.Register Read645.parser
+            parsers.Register ReadIec.wrapper
             reg.Own { new IDisposable with member _.Dispose() = if page.IsValueCreated then page.Value.Cancel() }
             PageDocumentation.describe reg AnalyzerPoint.Page "离线拆分报文并查看字段列表和逐帧 XML"
             reg.Page {Id=AnalyzerPoint.Page;Title="协议解析";Create=fun () -> page.Value.Reload(); page.Value.Root}
