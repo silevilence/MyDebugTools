@@ -33,10 +33,15 @@ module Gcm =
         aes.Encrypt(nonce m true counter,data,payload,mac,auth m 0x30uy)
         tlv tag (Array.concat [[|0x30uy|];intBytes (int counter);payload;mac])
 
-    let unprotect m (packet:byte[]) =
+    let envelope (packet:byte[]) =
         let body = fields packet
         if body.Count<>1 then invalidOp "保护报文格式错误。"
         let data = body[packet[0]]
+        if data.Length<5 then invalidOp "安全控制或调用计数器不完整。"
+        data
+
+    let unprotect m (packet:byte[]) =
+        let data = envelope packet
         if data.Length<18 || data[0]<>0x30uy then invalidOp "需要 Suite 0 加密和认证。"
         use aes = cipher m
         let counter = count data

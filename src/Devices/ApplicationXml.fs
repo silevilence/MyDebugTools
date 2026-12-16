@@ -92,12 +92,43 @@ module internal ApplicationXml =
         field x "AttributeId" (offset+pos+8) 1 a.Index
         parent.Add x
 
+    let protectedTags = [0x21uy;0x28uy;0xC8uy;0xC9uy;0xCBuy;0xCCuy;0xCDuy;0xCFuy]
+
+    let protection parent offset (packet:byte[]) =
+        let body = Gcm.envelope packet
+        let pos = offset+packet.Length-body.Length
+        field parent "SecurityControl" pos 1 (hexByte body[0])
+        field parent "InvocationCounter" (pos+1) 4 (Gcm.count body)
+        if body[0]<>0x30uy then
+            attr parent "Incomplete" "不支持的安全控制，无法验证内容"
+            field parent "ProtectedBytes" (pos+5) (body.Length-5) (Convert.ToHexString body[5..])
+        else
+            check (body.Length>=18) "Suite 0 密文或认证标签不完整"
+            field parent "Ciphertext" (pos+5) (body.Length-17) (Convert.ToHexString body[5..body.Length-13])
+            field parent "AuthenticationTag" (pos+body.Length-12) 12 (Convert.ToHexString body[body.Length-12..])
+            attr parent "Incomplete" "Suite 0 缺少系统标题、加密密钥或认证密钥，认证标签未验证"
+
     let association parent offset (data:byte[]) =
         let outer = fields data
         check (outer.Count=1) "关联长度错误"
         let bytes = outer[data[0]]
         let args = fields bytes
         if data[0]<=0x61uy then check (args.ContainsKey 0xA1uy) "缺少应用上下文"
+        let mechanism =
+            match Map.tryFind 0x8Buy args |> Option.orElseWith (fun () -> Map.tryFind 0x89uy args) with
+            | None when args.ContainsKey 0xACuy -> "未知"
+            | None -> "未声明"
+            | Some b when b.Length=7 && b[..5]=hex "608574050802" ->
+                match b[6] with
+                | 0uy -> "无需认证"
+                | 1uy -> "LLS"
+                | 2uy -> "HLS-AES"
+                | 5uy -> "HLS-GMAC"
+                | 6uy -> "HLS-SHA256"
+                | _ -> "未知"
+            | _ -> "未知"
+        if data[0]<=0x61uy then attr parent "Login" mechanism
+        if mechanism="未知" then attr parent "Incomplete" "未知认证机制"
         let mutable i = 0
         while i<bytes.Length do
             let tag = bytes[i]
@@ -109,11 +140,32 @@ module internal ApplicationXml =
                 | 0xA2uy -> "AssociationResult"
                 | 0xA3uy -> "Diagnostic"
                 | 0xBEuy -> "UserInformation"
+                | 0xA4uy -> "ResponderTitle"
+                | 0xA6uy -> "CallerTitle"
+                | 0x89uy | 0x8Buy -> "Mechanism"
+                | 0xAAuy -> "ServerChallenge"
                 | 0x80uy -> "Reason"
                 | 0xACuy -> "Authentication"
                 | _ -> "Tag"+hexByte tag
-            let v = if tag=0xACuy then "••••" else Convert.ToHexString b
-            field parent name (offset+data.Length-bytes.Length+i) (start-i+b.Length) v
+            let pos = offset+data.Length-bytes.Length+i
+            let size = start-i+b.Length
+            if tag=0xACuy then
+                let challenge = mechanism.StartsWith("HLS")
+                let v = if challenge then Convert.ToHexString ((fields b)[0x80uy]) else "••••"
+                field parent (if challenge then "ClientChallenge" else name) pos size v
+            elif tag=0xA2uy && data[0]=0x61uy then
+                let code = (fields b)[2uy] |> Array.exactlyOne
+                let status = if code=0uy then "接受关联，双向认证状态未确定" else "拒绝关联"
+                attr (child parent name pos size code) "Meaning" status
+            elif tag=0xBEuy then
+                let payload = (fields b)[4uy]
+                let inner = span (node name) pos size
+                if List.contains payload[0] protectedTags then
+                    protection inner (pos+size-payload.Length) payload
+                    attr parent "Incomplete" "关联内含受保护的协商数据"
+                else inner.SetValue(Convert.ToHexString payload)
+                parent.Add inner
+            else field parent name pos size (Convert.ToHexString b)
             i <- start+b.Length
 
     let outcome parent offset (data:byte[]) pos =
@@ -151,6 +203,7 @@ module internal ApplicationXml =
         let name = child parent "LogicalName" (offset+5) 6 ln
         attr name "OBIS" ln
         let methodNode = child parent "MethodId" (offset+11) 1 methodId
+        if cls=15 && ln=Obis.directory && methodId=1 then attr methodNode "Meaning" "HLS 挑战应答，未验证身份"
         if (cls=3 && methodId=1) || (cls=8 && methodId=6) then
             attr methodNode "Meaning" (Obis.standard cls ln methodId).Label
         match data[12] with
@@ -238,12 +291,18 @@ module internal ApplicationXml =
                     | 2uy | 3uy when tag=0xC1uy || tag=0xC5uy -> name+"Block"+string data[1]
                     | 4uy | 5uy when tag=0xC1uy || tag=0xC5uy -> name+"List"+string data[1]
                     | _ -> invalidOp $"未知 {name} 类型"
+                elif List.contains tag protectedTags then "Protected"
                 else name
             let x = span (node kind) offset data.Length
             let direction =
-                if name.Contains "Response" || name="AARE" || name="RLRE" then "服务端应答"
+                if kind="Protected" then
+                    if tag=0x28uy || tag>=0xCCuy then "服务端应答" else "客户端请求"
+                elif name.Contains "Response" || name="AARE" || name="RLRE" then "服务端应答"
                 elif name="Unknown" then "方向未知" else "客户端请求"
             match tag with
+            | t when List.contains t protectedTags ->
+                attr x "ServiceTag" (hexByte t)
+                protection x offset data
             | 0x60uy | 0x61uy | 0x62uy | 0x63uy ->
                 this.Reset()
                 association x offset data
@@ -260,7 +319,10 @@ module internal ApplicationXml =
                 let pair () =
                     let request = dst,src,tag-4uy,invoke
                     match Map.tryFind request pending with
-                    | Some(Some(n,target)) -> attr x "SourceFrame" n; attr x "Target" target
+                    | Some(Some(n,target)) ->
+                        attr x "SourceFrame" n
+                        attr x "Target" target
+                        if target=($"15/{Obis.directory}/1") && tag=0xC7uy then attr x "Meaning" "HLS 应答，未验证身份"
                     | _ -> ()
                     pending <- Map.remove request pending
                 let listed = if tag=0xC1uy || tag=0xC5uy then data[1]>=4uy else data[1]=3uy

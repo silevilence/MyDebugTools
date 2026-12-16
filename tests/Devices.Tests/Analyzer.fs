@@ -218,3 +218,26 @@ let Changes () =
         let frames = (analyze parser (pack SetTests.first+pack SetTests.more+pack SetTests.last)).Frames
         Assert.Contains("1235",xml frames[2])
     Assert.True((original = (m.Export(),m.Clock,m.Diagnostic)))
+
+[<Fact>]
+let Authentication () =
+    for auth,mechanism in [1,"LLS";2,"HLS-AES";6,"HLS-SHA256";5,"HLS-GMAC"] do
+        let master = IecTests.secureMaster auth
+        let c = IecTests.clientFor Gurux.DLMS.Enums.InterfaceType.WRAPPER
+        c.Authentication <- enum<Gurux.DLMS.Enums.Authentication> auth
+        c.Ciphering.SystemTitle <- Convert.FromHexString master.Caller
+        c.Password <- IecTests.password
+        let request = (c.AARQRequest())[0] |> Array.skip 8 |> Convert.ToHexString
+        for parser,pack in modes do
+            let frame = single parser (pack request)
+            Assert.Contains(mechanism,xml frame)
+            Assert.DoesNotContain(Convert.ToHexString IecTests.password,xml frame)
+            if auth=1 then Assert.True(frame.Result.Sensitive)
+            let challenge = single parser (pack "C301C1000F0000280000FF0101090401020304")
+            Assert.Contains("HLS",xml challenge)
+            let failed = single parser (pack "6117A109060760857405080101A203020101A305A10302010D")
+            Assert.Contains("拒绝",xml failed)
+            let protectedFrame = single parser (pack "C812300000000755000000000000000000000000")
+            Assert.Equal(ParseStatus.Partial,protectedFrame.Result.Status)
+            let outer = protectedFrame.Result.Xml.Value
+            for token in ["SecurityControl";"Counter";"Ciphertext";"缺少";"认证标签"] do Assert.Contains(token,outer)
