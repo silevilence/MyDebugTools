@@ -45,3 +45,31 @@ let Stream () =
     Assert.Equal(ParseStatus.Error,mismatch.Frames[0].Result.Status)
     Assert.Equal(ParseStatus.Success,mismatch.Frames[1].Result.Status)
     Assert.Throws<OperationCanceledException>(fun () -> Analysis.run Read645.parser Map.empty (CancellationToken true) sample |> ignore) |> ignore
+
+let describe frame = (read frame).Result |> Analysis.copyFields
+
+[<Fact>]
+let Messages () =
+    let meter = Meter(MeterTests.settings "")
+    meter.Set (IecTests.preset "00000000" "12.34")
+    meter.Watch("00000000",0)
+    let values () = let _,_,points = meter.Trace().Value in Array.map snd points
+    let before = values()
+    let received = "6801000000000068910833333333674533334816"
+    match Dlt645.probe meter.Context (ReadOnlyMemory (Convert.FromHexString MeterTests.readEnergy)) with
+    | MeterFrame.Complete(_,respond) -> Assert.Equal(received,Convert.ToHexString (respond()).Value)
+    | _ -> failwith "读请求未被识别"
+    Assert.Contains("12.34",describe received)
+    for _ in 1..2 do
+        let parsed = read MeterTests.writeEnergy
+        Assert.True(parsed.Result.Sensitive)
+        let list = Analysis.copyFields parsed.Result
+        Assert.Contains("123456.78",list)
+        Assert.DoesNotContain("33 33 33 33 33 33",list)
+        Assert.Contains("••",list)
+    Assert.Equal<float>(before,values())
+    Assert.Contains("000000000001",describe MeterTests.address)
+    Assert.DoesNotContain("数据标识",describe MeterTests.ack)
+    Assert.Contains("密码",describe "6801000000000068D40137DD16")
+    let block = read "6801000000000068910A333234353355435553550216"
+    Assert.Contains("220.0",Analysis.copyFields block.Result)
