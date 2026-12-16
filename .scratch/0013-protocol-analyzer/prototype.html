@@ -1,0 +1,1258 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>协议解析 · UI/UX 原型 · MyDebugTools</title>
+<style>
+/* ============ 主题令牌：取自 src/Desktop/WorkspaceStyles.axaml ============ */
+:root, [data-theme="light"] {
+  --canvas:#F3F6FA; --card:#FFFFFF; --edge:#D5DEEA; --tile:#E6EEFF; --ink:#204C9D;
+  --ctl:#7C8799; --fg:#1C2530; --muted:#5B6B7E; --primary:#204C9D; --primary-ink:#FFFFFF;
+  --primary-hover:#1A3F85;
+  --ok:#0F7A3D; --ok-bg:#E6F4EB; --ok-edge:#BFE0CB;
+  --warn:#8A5B00; --warn-bg:#FBF3DD; --warn-edge:#E7D39A;
+  --err:#B3261E; --err-bg:#FBEAE9; --err-edge:#EFC2BF;
+  --part:#20529D; --part-bg:#E7EEFB; --part-edge:#C0D1EE;
+  --unk:#4E5C6E; --unk-bg:#EDF1F6; --unk-edge:#D3DCE6;
+  --code-bg:#F7F9FC; --shadow:0 1px 2px rgba(15,30,60,.08);
+}
+[data-theme="dark"] {
+  --canvas:#191F29; --card:#222936; --edge:#465367; --tile:#2D405F; --ink:#BDDAFF;
+  --ctl:#9CAAC0; --fg:#E8EDF4; --muted:#9CAAC0; --primary:#BDDAFF; --primary-ink:#0F1C30;
+  --primary-hover:#D3E6FF;
+  --ok:#7DCE9F; --ok-bg:#1E3328; --ok-edge:#2F5240;
+  --warn:#E8C368; --warn-bg:#332B15; --warn-edge:#5A4B1E;
+  --err:#F1707B; --err-bg:#3A2226; --err-edge:#63343A;
+  --part:#9DBFF5; --part-bg:#1F2C44; --part-edge:#35507C;
+  --unk:#A9B6C6; --unk-bg:#262E3B; --unk-edge:#3E4A5C;
+  --code-bg:#1C2330; --shadow:0 1px 2px rgba(0,0,0,.35);
+}
+* { box-sizing:border-box; }
+html,body { margin:0; padding:0; }
+body {
+  background:var(--canvas); color:var(--fg); font-size:14px; line-height:1.5;
+  font-family:"Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+}
+.mono, textarea, pre, code, .bchip, .hb, .hoff, .xv {
+  font-family:"Cascadia Mono",Consolas,"Courier New",monospace;
+}
+button { font:inherit; color:inherit; cursor:pointer; }
+:focus-visible { outline:2px solid var(--ink); outline-offset:1px; border-radius:3px; }
+.hidden { display:none !important; }
+.aux { font-size:12px; color:var(--muted); }
+strong { font-weight:600; }
+
+/* ============ 原型外层（非产品界面） ============ */
+.protobar {
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:10px 16px;
+  border-bottom:1px solid var(--edge); background:var(--card);
+}
+.pt-title { font-weight:600; }
+.pt-hint { font-size:12px; color:var(--muted); }
+.scenarios { display:flex; flex-wrap:wrap; gap:6px; }
+.scenarios button {
+  font-size:12px; padding:3px 9px; border-radius:5px; border:1px solid var(--edge);
+  background:var(--card);
+}
+.scenarios button:hover { background:var(--tile); }
+.layout { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:14px; padding:14px; max-width:1440px; margin:0 auto; }
+@media (max-width:1120px){ .layout { grid-template-columns:minmax(0,1fr); } .notes{order:2;} }
+
+.notes { background:var(--card); border:1px solid var(--edge); border-radius:8px; padding:14px 16px;
+  font-size:13px; align-self:start; box-shadow:var(--shadow); }
+.notes h2 { font-size:14px; margin:0 0 8px; }
+.notes h3 { font-size:13px; margin:14px 0 4px; }
+.notes ul { margin:4px 0; padding-left:18px; }
+.notes li { margin:3px 0; color:var(--muted); }
+.notes li strong { color:var(--fg); font-weight:600; }
+
+/* ============ 模拟产品窗口 ============ */
+.window { background:var(--canvas); border:1px solid var(--edge); border-radius:10px; overflow:hidden; box-shadow:var(--shadow); }
+.titlebar {
+  display:flex; align-items:center; gap:10px; padding:6px 12px; background:var(--card);
+  border-bottom:1px solid var(--edge); font-size:12px; color:var(--muted);
+}
+.titlebar svg { display:block; }
+.tb-name { font-weight:600; color:var(--fg); }
+.tabs { display:flex; gap:2px; margin-left:8px; }
+.tab { padding:4px 12px; border-radius:6px 6px 0 0; border:1px solid transparent; }
+.tab.active { background:var(--canvas); border-color:var(--edge); border-bottom-color:var(--canvas); color:var(--fg); }
+.page { padding:16px 16px 20px; }
+
+.page-head { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+h1 { font-size:24px; font-weight:600; margin:0; }
+.offline-badge { font-size:12px; color:var(--ok); background:var(--ok-bg); border:1px solid var(--ok-edge);
+  border-radius:5px; padding:1px 8px; }
+
+.card { background:var(--card); border:1px solid var(--edge); border-radius:8px; padding:14px 16px; margin-bottom:12px; }
+.card h2 { font-size:16px; font-weight:600; margin:0 0 8px; }
+.row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.spacer { flex:1; }
+
+/* 输入区 */
+.pl { display:flex; align-items:center; gap:6px; }
+select, input[type=text] {
+  font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--ctl);
+  border-radius:5px; padding:4px 8px;
+}
+textarea {
+  width:100%; margin-top:8px; padding:8px 10px; font-size:13px; line-height:1.6;
+  color:var(--fg); background:var(--code-bg); border:1px solid var(--ctl); border-radius:5px;
+  resize:vertical; min-height:88px; white-space:pre;
+}
+textarea::placeholder { color:var(--muted); opacity:.75; }
+.in-status { display:flex; gap:14px; align-items:center; margin-top:6px; font-size:12px; color:var(--muted); flex-wrap:wrap; }
+.bad-pos { color:var(--err); }
+.inerr { margin-top:8px; border:1px solid var(--err-edge); background:var(--err-bg); border-radius:6px; padding:8px 10px; font-size:13px; }
+.inerr ul { margin:4px 0 0; padding-left:18px; }
+.actions { display:flex; align-items:center; gap:10px; margin-top:10px; }
+.btn { border:1px solid var(--ctl); background:var(--card); border-radius:5px; padding:5px 14px; }
+.btn:hover { background:var(--tile); }
+.btn:active { transform:scale(.96); }
+.btn.primary { background:var(--primary); border-color:var(--primary); color:var(--primary-ink); font-weight:600; }
+.btn.primary:hover { background:var(--primary-hover); border-color:var(--primary-hover); }
+.btn.small { padding:2px 10px; font-size:12px; }
+.btn:disabled { opacity:.45; cursor:default; transform:none; }
+
+/* 过期与诊断横幅 */
+.banner { border-radius:8px; border:1px solid var(--warn-edge); background:var(--warn-bg);
+  padding:10px 14px; margin-bottom:12px; font-size:13px; }
+.banner.err { border-color:var(--err-edge); background:var(--err-bg); }
+.banner .actions { margin:8px 0 0; }
+
+/* 概要 */
+.summary { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+.chip { border:1px solid var(--edge); background:var(--card); border-radius:5px; padding:3px 10px; font-size:12px; }
+.chip .n { font-weight:600; }
+.chip[aria-pressed="true"] { border-color:var(--ink); background:var(--tile); }
+.chip.ok { color:var(--ok); } .chip.err { color:var(--err); } .chip.part { color:var(--part); }
+.chip.warn { color:var(--warn); } .chip.unk { color:var(--unk); }
+
+/* 帧列表 + 详情 */
+.split { display:grid; grid-template-columns:300px minmax(0,1fr); gap:12px; align-items:start; }
+@media (max-width:860px){ .split { grid-template-columns:minmax(0,1fr); } .framelist{max-height:220px;} }
+.framelist { background:var(--card); border:1px solid var(--edge); border-radius:8px; overflow:hidden; }
+.fl-head { padding:7px 12px; font-size:12px; color:var(--muted); border-bottom:1px solid var(--edge); background:var(--card); }
+.framelist ul { list-style:none; margin:0; padding:0; max-height:420px; overflow:auto; }
+.framelist li { border-bottom:1px solid var(--edge); }
+.framelist li:last-child { border-bottom:none; }
+.frow { display:block; width:100%; text-align:left; background:none; border:none; padding:7px 10px 7px 12px; }
+.frow:hover { background:var(--tile); }
+.frow[aria-selected="true"] { background:var(--tile); box-shadow:inset 3px 0 0 var(--ink); }
+.frow .f1 { display:flex; gap:6px; align-items:center; font-size:13px; }
+.frow .f2 { font-size:12px; color:var(--muted); margin-top:1px; }
+.st { display:inline-flex; align-items:center; gap:3px; font-size:12px; border-radius:4px; padding:0 6px; border:1px solid; }
+.st.ok { color:var(--ok); background:var(--ok-bg); border-color:var(--ok-edge); }
+.st.err { color:var(--err); background:var(--err-bg); border-color:var(--err-edge); }
+.st.part { color:var(--part); background:var(--part-bg); border-color:var(--part-edge); }
+.st.warn { color:var(--warn); background:var(--warn-bg); border-color:var(--warn-edge); }
+.st.unk { color:var(--unk); background:var(--unk-bg); border-color:var(--unk-edge); }
+
+.framedetail { background:var(--card); border:1px solid var(--edge); border-radius:8px; padding:12px 14px; min-width:0; }
+.fd-head { display:flex; align-items:flex-start; gap:10px; flex-wrap:wrap; }
+.fd-title { font-weight:600; }
+.fd-actions { display:flex; gap:6px; margin-left:auto; flex-wrap:wrap; }
+.fd-summary { color:var(--muted); font-size:13px; margin:4px 0 10px; }
+.fd-tabs { display:flex; gap:2px; border-bottom:1px solid var(--edge); margin-bottom:10px; }
+.fd-tabs button { background:none; border:none; border-bottom:2px solid transparent; padding:5px 12px; font-size:13px; color:var(--muted); }
+.fd-tabs button[aria-selected="true"] { color:var(--fg); border-bottom-color:var(--ink); font-weight:600; }
+.fd-tabs .cnt { color:var(--err); font-weight:600; }
+
+/* 字段表 */
+table.fields { width:100%; border-collapse:collapse; font-size:13px; }
+.fields th { text-align:left; font-weight:600; color:var(--muted); font-size:12px; padding:4px 8px; border-bottom:1px solid var(--edge); }
+.fields td { padding:5px 8px; border-bottom:1px solid var(--edge); vertical-align:top; }
+.fields tr.sub td:first-child { padding-left:24px; }
+.fields tr:last-child td { border-bottom:none; }
+.fields tr.errrow td { background:var(--err-bg); }
+.fname { white-space:nowrap; color:var(--muted); }
+tr.sub .fname { color:var(--fg); }
+.bchip { background:var(--code-bg); border:1px solid var(--edge); border-radius:4px; padding:0 5px;
+  font-size:12px; margin:1px 2px 1px 0; color:var(--fg); }
+.bchip:hover, .bchip.pin { border-color:var(--ink); background:var(--tile); }
+.bchip.derive { color:var(--part); background:var(--part-bg); border-color:var(--part-edge); }
+.bchip.catalog { color:var(--ok); background:var(--ok-bg); border-color:var(--ok-edge); }
+.kind { display:inline-block; font-size:11px; border-radius:4px; padding:0 5px; margin-left:5px;
+  border:1px solid var(--edge); color:var(--muted); background:var(--unk-bg); white-space:nowrap; }
+.bitline { display:block; font-size:12px; color:var(--muted); }
+.errtext { color:var(--err); }
+.oktext { color:var(--ok); }
+
+/* 原始字节 */
+.hexwrap { background:var(--code-bg); border:1px solid var(--edge); border-radius:6px; padding:8px 10px; overflow:auto; max-height:340px; }
+.hexrow { white-space:pre; font-size:13px; line-height:1.7; }
+.hoff { color:var(--muted); margin-right:10px; font-size:12px; }
+.hb { display:inline-block; padding:0 3px; border-radius:3px; color:var(--muted); cursor:pointer; }
+.hb.frame { color:var(--fg); }
+.hb.pin { background:var(--tile); color:var(--ink); box-shadow:0 0 0 1px var(--ink) inset; }
+.hb:hover { background:var(--tile); }
+.hexlegend { font-size:12px; color:var(--muted); margin-top:6px; }
+
+/* 诊断 */
+.diag { border:1px solid var(--edge); border-radius:6px; padding:8px 10px; margin-bottom:8px; font-size:13px; }
+.diag.err { border-color:var(--err-edge); background:var(--err-bg); }
+.diag.warn { border-color:var(--warn-edge); background:var(--warn-bg); }
+.diag .d-title { font-weight:600; }
+.diag .d-loc { font-size:12px; color:var(--muted); }
+.diag .actions { margin-top:6px; }
+
+/* XML 视图 */
+.xmlwrap { background:var(--code-bg); border:1px solid var(--edge); border-radius:6px; padding:8px 10px; overflow:auto; max-height:380px; margin-top:10px; }
+pre.xml { margin:0; font-size:12.5px; line-height:1.6; white-space:pre; }
+.xn { color:var(--ink); font-weight:600; }
+.xa { color:var(--muted); }
+.xv { color:var(--ok); }
+.xnote { color:var(--muted); font-size:11.5px; font-family:"Segoe UI","Microsoft YaHei UI",sans-serif; }
+.xline { display:block; border-radius:3px; padding:0 4px; margin:0 -4px; }
+.xline[data-b] { cursor:pointer; }
+.xline[data-b]:hover { background:var(--tile); }
+.reasm { margin-top:10px; border:1px solid var(--part-edge); background:var(--part-bg); border-radius:6px; padding:8px 10px; font-size:13px; }
+.reasm .r-title { font-weight:600; color:var(--part); }
+.reasm .aux { display:block; margin:4px 0; }
+
+/* 加密卡 */
+.crypto-frames { font-size:13px; }
+.crypto-frames .cf { padding:5px 0; border-bottom:1px dashed var(--edge); }
+.crypto-frames .cf:last-child { border-bottom:none; }
+.crypto-form { display:grid; grid-template-columns:auto 1fr; gap:6px 10px; margin-top:10px; max-width:640px; align-items:center; }
+.crypto-form label { font-size:13px; color:var(--muted); }
+.crypto-missing { margin-top:8px; font-size:13px; color:var(--warn); }
+.crypto-result { margin-top:8px; }
+
+/* 解析器注册表 */
+details.card summary { font-size:16px; font-weight:600; cursor:pointer; }
+table.registry { width:100%; border-collapse:collapse; font-size:13px; margin-top:8px; }
+.registry th { text-align:left; font-size:12px; color:var(--muted); padding:4px 8px; border-bottom:1px solid var(--edge); }
+.registry td { padding:4px 8px; border-bottom:1px solid var(--edge); }
+.registry tr:last-child td { border-bottom:none; }
+.registry .mono { font-size:12px; }
+
+/* 空状态 */
+.empty { border:1px dashed var(--edge); border-radius:8px; background:var(--card); padding:22px 18px; text-align:center; color:var(--muted); }
+.empty .e-title { font-size:15px; color:var(--fg); font-weight:600; margin-bottom:6px; }
+.empty ul { list-style:none; padding:0; margin:8px 0 0; font-size:13px; }
+
+.toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%);
+  background:var(--primary); color:var(--primary-ink); border-radius:6px; padding:6px 16px;
+  font-size:13px; box-shadow:var(--shadow); max-width:640px; z-index:50; transition:opacity .15s; }
+.toast.warn { background:var(--err-bg); color:var(--err); border:1px solid var(--err-edge); }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition:none !important; animation:none !important; }
+}
+</style>
+</head>
+<body>
+<div class="protobar">
+  <span class="pt-title">UI/UX 原型 · 协议解析（0013）</span>
+  <span class="pt-hint">演示场景（固定演示帧）：</span>
+  <div class="scenarios" id="scenarios"></div>
+  <span class="spacer"></span>
+  <span class="pt-hint">主题</span>
+  <button class="btn small" data-t="light">浅色</button>
+  <button class="btn small" data-t="dark">深色</button>
+</div>
+
+<div class="layout">
+  <section class="window" aria-label="软件界面原型">
+    <div class="titlebar">
+      <svg width="16" height="16" viewBox="0 0 256 256" aria-hidden="true"><rect x="8" y="8" width="240" height="240" rx="54" fill="#214D91"/><path d="M81 72H55v112h26M175 72h26v112h-26" fill="none" stroke="#F3F8FF" stroke-width="17" stroke-linejoin="round" stroke-linecap="round"/><path d="M79 132h26l16-40 19 76 14-36h24" fill="none" stroke="#71E6CE" stroke-width="16" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      <span class="tb-name">MyDebugTools</span>
+      <nav class="tabs" aria-label="工作区页签">
+        <span class="tab active">协议解析</span><span class="tab">模拟设备</span><span class="tab">插件管理</span>
+      </nav>
+    </div>
+    <div class="page">
+      <div class="page-head">
+        <h1>协议解析</h1>
+        <span class="offline-badge" title="只读取粘贴的字节，不打开端口、不连接设备、不修改电表">离线解析 · 不连接设备</span>
+      </div>
+
+      <!-- 输入区 -->
+      <section class="card" aria-label="报文输入">
+        <div class="row">
+          <label class="pl">解析协议
+            <select id="parserSel" aria-label="解析协议">
+              <optgroup label="内置解析器">
+                <option value="dlt645.2007">DL/T 645-2007</option>
+                <option value="iec46">IEC 62056-46（HDLC）</option>
+                <option value="iec47">IEC 62056-47（Wrapper）</option>
+              </optgroup>
+              <optgroup label="普通插件">
+                <option value="modbus.rtu">Modbus RTU · Modbus 探针</option>
+              </optgroup>
+            </select>
+          </label>
+          <span class="aux" id="parserHint"></span>
+        </div>
+        <textarea id="hex" rows="6" spellcheck="false" aria-label="十六进制报文"
+          placeholder="点击上方演示场景载入固定演示报文，或自行粘贴十六进制文本"></textarea>
+        <div class="in-status">
+          <span id="byteCount">0 字节</span>
+          <span id="inProblems" class="bad-pos hidden"></span>
+          <span class="aux">大小写、空格、制表符与换行不影响结果；换行不代表帧结束。</span>
+        </div>
+        <div class="actions">
+          <button id="clearBtn" class="btn">清空输入</button>
+          <span class="spacer"></span>
+          <span class="aux">Ctrl+Enter</span>
+          <button id="parseBtn" class="btn primary">解析</button>
+        </div>
+      </section>
+
+      <div id="stale" class="banner hidden">
+        <strong>输入已修改。</strong>下面的结果对应上一次解析的原文，不能当作当前输入的结果。
+        <div class="actions"><button id="reparseBtn" class="btn small primary">重新解析</button></div>
+      </div>
+
+      <!-- 结果区 -->
+      <div id="results">
+        <div id="emptyState" class="empty">
+          <div class="e-title">点击上方演示场景，载入固定演示报文开始查看</div>
+          <ul>
+            <li>单帧或连续多帧按协议边界切分，保留重复帧与先后顺序</li>
+            <li>645 按帧域、数据、说明展示字段；46 / 47 逐帧输出 XML</li>
+            <li>坏帧、截断帧和杂字节单独标明位置与原因，其余帧继续解析</li>
+          </ul>
+        </div>
+
+        <div id="resultBody" class="hidden">
+          <div class="summary" id="summaryChips" role="group" aria-label="按状态筛选帧"></div>
+          <div class="banner err hidden" id="parserError" role="alert"></div>
+          <div class="split" id="staleWrap">
+            <div class="framelist">
+              <div class="fl-head" id="frameCount">帧</div>
+              <ul id="frameList" role="listbox" aria-label="帧列表"></ul>
+            </div>
+            <div class="framedetail" id="frameDetail"></div>
+          </div>
+          <section class="card hidden" id="cryptoCard" aria-label="受保护报文"></section>
+          <details class="card" id="parsersCard">
+            <summary>解析器与插件</summary>
+            <table class="registry" aria-label="已注册解析器">
+              <thead><tr><th>解析器 ID</th><th>名称</th><th>来源</th><th>契约版本</th><th>结果类型</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">dlt645.2007</td><td>DL/T 645-2007</td><td>内置</td><td>1</td><td>字段列表</td><td class="oktext">已启用</td></tr>
+                <tr><td class="mono">iec46</td><td>IEC 62056-46（HDLC）</td><td>内置</td><td>1</td><td>逐帧 XML</td><td class="oktext">已启用</td></tr>
+                <tr><td class="mono">iec47</td><td>IEC 62056-47（Wrapper）</td><td>内置</td><td>1</td><td>逐帧 XML</td><td class="oktext">已启用</td></tr>
+                <tr><td class="mono">modbus.rtu</td><td>Modbus RTU</td><td>普通插件 · Modbus 探针</td><td>1</td><td>字段列表</td><td class="oktext">已启用</td></tr>
+              </tbody>
+            </table>
+            <p class="aux" style="margin:8px 0 0">
+              解析器经有版本扩展点注册，与模拟电表共用同一套协议规则；离线解析只读取字节，不打开端口、不调用设备应答。
+              重复 ID 不静默替换；版本失配只撤下相关扩展，管理页显示所需与实际版本；插件停用或重载时撤下旧解析器并保留输入，
+              旧结果不会覆盖新结果。
+            </p>
+          </details>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="notes" id="notes" aria-label="原型说明">
+    <h2>原型说明（非产品界面）</h2>
+    <p class="aux">界面与交互按 0005 桌面规格与现有 WorkspaceStyles 设计：浅/深两套主题、24/16/14/12 字号、4·8·16·24 间距、每阶段一个主操作、两层错误反馈。本原型不含解析器实现：所有帧与展示结果均为固定演示数据（校验字节已按真实算法预先生成），用于核对界面形态与交互，不代表运行结果。</p>
+    <h3>覆盖的操作</h3>
+    <ul>
+      <li><strong>输入</strong>：载入／粘贴／编辑／清空／重新解析；非法字符与半字节计入输入提示；换行不结束帧；修改输入后结果标记过期。</li>
+      <li><strong>分帧</strong>：多帧、重复帧、前后杂字节、坏帧（CS 改 D0）、残帧、未知功能码、异常应答；每帧有序号、偏移、长度、方向、摘要与状态，可按状态筛选。</li>
+      <li><strong>645 字段列表</strong>：帧域·数据·说明；传输字节与减 33H 还原、控制位 D7–D0、地址阅读顺序、实收与计算 CS；写请求区分口令（默认遮挡）、操作者代码与写入值。</li>
+      <li><strong>46 / 47 XML</strong>：HDLC 外层（格式、分段、地址、控制、HCS/FCS、LLC）与 Wrapper 外层（版本、端口、载荷），内层 DLMS 逐节点对应原字节；建链、断链、关联、释放单独成帧；分段重组标明来源帧。</li>
+      <li><strong>复制</strong>：单帧原文、645 字段列表、单帧 XML；含口令的报文复制时提示风险。</li>
+      <li><strong>安全</strong>：无密钥查看外层与密文；本次临时参数验证通过才附加解密结构；清除参数回到只读视图。</li>
+      <li><strong>扩展点</strong>：第三方解析器出现在同一下拉中；解析器异常时定位并隔离，输入与已有结果保留。</li>
+    </ul>
+    <h3>请重点试用</h3>
+    <ul>
+      <li>点击上方演示场景载入样例，逐帧查看字段表与 XML。</li>
+      <li>在字段表和 XML 中点击任意字节，跳到原始字节视图；在字节视图点击字节反查所属字段。</li>
+      <li>载入后修改输入框任意字符：结果立即标记过期，重新解析恢复。</li>
+      <li>场景 8 中先不填密钥，再填错误密钥，最后填正确测试参数对比三条路径。</li>
+    </ul>
+    <h3>约定与边界</h3>
+    <ul>
+      <li>演示帧取自父规格样例 A/B、docs/electric-meter.md 与 Gurux 公开示例；安全帧密文为原型占位字节。</li>
+      <li>XML 标签以 Gurux Translator 为参照（规格允许方言差异），值统一用十六进制原字节呈现，便于核对。</li>
+      <li>解密校验在原型中用固定测试参数模拟（正确参数见场景 8 的提示），实际由 Suite 0 实现（0012/11）。</li>
+    </ul>
+  </aside>
+</div>
+
+<script>
+"use strict";
+/* ================================================================
+   UI/UX 原型：无解析器实现。所有帧、字段表、XML、校验结果均为
+   固定演示数据（校验字节已按真实算法预先生成后硬编码在此）。
+   ================================================================ */
+const $ = s => document.querySelector(s);
+const h = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
+const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+
+const state = { scenario:null, parser:"dlt645.2007", stale:false, selected:-1, filter:"all", crypto:null, tab:"interp", pin:null };
+const PARSER_HINT = {
+  "dlt645.2007":"按帧域、数据、说明逐字段展示；覆盖读数据、写数据、读通信地址及应答。",
+  "iec46":"逐帧输出 HDLC XML；单独的建链、确认、断链帧同样输出；分段可重组并标明来源帧。",
+  "iec47":"逐帧输出 Wrapper XML；端口为 Wrapper 协议字段，不附加链路层校验结果。",
+  "modbus.rtu":"来自普通插件「Modbus 探针」（契约 1）· 非电表协议示例。",
+};
+const STATUS_META = {
+  ok:["ok","✓","成功"], part:["part","◐","部分解析"], "frame-error":["err","✗","帧错误"],
+  incomplete:["warn","○","数据不完整"], unk:["unk","？","未识别"],
+};
+const DEMO_SEC = { st:"4D53542D54455354", key:"00112233445566778899AABBCCDDEEFF" };
+
+/* ================= XML 节点（仅展示结构，值为演示数据） ================= */
+function X(tag, attrs, children, bytes, note) { return { tag, attrs: attrs || [], children: children || [], bytes, note }; }
+function xmlText(n, ind) {
+  const pad = "  ".repeat(ind);
+  const as = n.attrs.map(a => ` ${a[0]}="${esc(a[1])}"`).join("");
+  if (!n.children.length) return `${pad}<${n.tag}${as} />`;
+  return `${pad}<${n.tag}${as}>\n${n.children.map(c => xmlText(c, ind+1)).join("\n")}\n${pad}</${n.tag}>`;
+}
+function xmlDoc(root) { return `<?xml version="1.0" encoding="utf-8"?>\n${xmlText(root, 0)}`; }
+function xmlHtml(n, ind) {
+  const pad = "  ".repeat(ind);
+  const data = n.bytes ? ` data-b="${n.bytes[0]}-${n.bytes[1]}"` : "";
+  const note = n.note ? `<span class="xnote"> ← ${esc(n.note)}</span>` : "";
+  const as = n.attrs.map(a => ` <span class="xa">${a[0]}</span>=<span class="xv">"${esc(a[1])}"</span>`).join("");
+  if (!n.children.length)
+    return `<span class="xline"${data}>${pad}&lt;<span class="xn">${n.tag}</span>${as} /&gt;${note}</span>`;
+  return `<span class="xline"${data}>${pad}&lt;<span class="xn">${n.tag}</span>${as}&gt;${note}</span>\n` +
+    n.children.map(c => xmlHtml(c, ind+1)).join("\n") + `\n<span class="xline">${pad}&lt;/<span class="xn">${n.tag}</span>&gt;</span>`;
+}
+
+/* ================= 字段行构造（固定演示数据模板） ================= */
+const B = (a, b, masked) => ({ t:"bytes", b:[a, b], masked });
+const C = (s, b, kind) => ({ t:"calc", s, b, kind:kind || "derive" });
+
+function rows645(b, o) {
+  const fe = o.fe || 0, L = o.L;
+  const d0 = b + fe + 10, csAt = d0 + L, endAt = csAt + 1;
+  const rows = [];
+  if (fe) rows.push({ name:"前导字节", cells:[B(b, b+fe)], note:`FE × ${fe}，唤醒前导，不计入校验`, kind:"原始" });
+  rows.push({ name:"起始符", cells:[B(b+fe, b+fe+1)], note:"68H 帧头", kind:"原始" });
+  const addrRow = { name:"地址域", cells:[B(b+fe+1, b+fe+7)], note:o.addrNote, kind:"原始" };
+  if (o.addrNo) addrRow.cells.push(C(`表号 ${o.addrNo}`, [b+fe+1, b+fe+7]));
+  rows.push(addrRow);
+  rows.push({ name:"起始符", cells:[B(b+fe+7, b+fe+8)], note:"68H", kind:"原始" });
+  const c = o.ctrl;
+  rows.push({ name:"控制域", cells:[B(b+fe+8, b+fe+9)],
+    note:`<span class="bitline">D7=${c.d7} · ${c.d7 ? "电表发出（应答帧）" : "主站发出（命令帧）"}</span>` +
+         `<span class="bitline">D6=${c.d6} · ${c.d6 ? "异常应答" : (c.d7 ? "正常应答" : "请求帧固定 0")}</span>` +
+         `<span class="bitline">D5=${c.d5} · ${c.d5 ? "有后续帧" : "无后续帧"}</span>` +
+         `<span class="bitline">D4–D0=${c.fn} · ${c.fnName}</span>`, bits:true });
+  rows.push({ name:"长度域", cells:[B(b+fe+9, b+fe+10)], note:`声明数据域 ${L} 字节，实际可用 ${L}，一致`, kind:"还原" });
+  for (const r of o.data) rows.push({
+    name:r.name,
+    cells:(r.r ? [B(d0+r.r[0], d0+r.r[1], r.masked)] : []).concat(r.cell2 ? [C(r.cell2.s, r.r ? [d0+r.r[0], d0+r.r[1]] : null, r.cell2.kind)] : []),
+    note:r.note, kind:r.kind || "还原", sub:true, err:r.err });
+  rows.push({ name:"校验码", cells:[B(csAt, csAt+1), C(o.csCalc, [b+fe, csAt])],
+    note:o.csOk ? `计算值 ${o.csCalc}，与实收一致（对起始符至数据域求和${fe ? "，前导 FE 不计入" : ""}）`
+                 : `<span class="errtext">计算值 ${o.csCalc} ≠ 实收 ${o.csRecv}（对起始符至数据域求和）</span>`,
+    kind:"还原", err:!o.csOk });
+  rows.push({ name:"结束符", cells:[B(endAt, endAt+1)], note:"16H", kind:"原始" });
+  return rows;
+}
+
+function rowsHdlc(b, o) {
+  const rows = [];
+  rows.push({ name:"格式域", cells:[B(b+1, b+3)], note:`帧格式位 1 · ${o.seg ? "分段（有后续段）" : "未分段"} · 长度 ${o.lenVal}（两标志间字节数）`, kind:"还原" });
+  rows.push({ name:"目的地址", cells:[B(b+3, b+4)], note:`${o.dest} · 服务端地址 ${o.destVal}`, kind:"还原" });
+  rows.push({ name:"源地址", cells:[B(b+4, b+5)], note:`${o.src} · 主站地址 ${o.srcVal}`, kind:"还原" });
+  rows.push({ name:"控制域", cells:[B(b+5, b+6)], note:o.ctrlNote, kind:"还原" });
+  if (o.hcs) rows.push({ name:"HCS", cells:[B(b+6, b+8)], note:`计算值 ${o.hcs}，与实收一致（低字节在前）`, kind:"还原" });
+  else rows.push({ name:"HCS", cells:[], note:"无（不带信息域的 U 帧）" });
+  let p = b + 6 + (o.hcs ? 2 : 0);
+  if (o.llc) { rows.push({ name:"LLC", cells:[B(p, p+3)], note:o.llcNote, kind:"原始" }); p += 3; }
+  if (o.infoLen) rows.push({ name:"信息域", cells:[B(p, p+o.infoLen)], note:o.infoNote || "应用层报文（明细见 XML）", kind:"原始" });
+  const n = b + o.len;
+  rows.push({ name:"FCS", cells:[B(n-3, n-1)], note:`计算值 ${o.fcs}，与实收一致（低字节在前）`, kind:"还原" });
+  rows.push({ name:"结束标志", cells:[B(n-1, n)], note:"7E", kind:"原始" });
+  return rows;
+}
+
+function rowsWrapper(b, o) {
+  const e = b + 8 + o.plen;
+  return [
+    { name:"版本", cells:[B(b, b+2)], note:"Wrapper 协议版本 1（版本字段不是网络协议号）", kind:"还原" },
+    { name:"源端口", cells:[B(b+2, b+4)], note:`Wrapper 端口 ${o.sport}（协议字段，不是网络端口）`, kind:"还原" },
+    { name:"目的端口", cells:[B(b+4, b+6)], note:`Wrapper 端口 ${o.dport}（协议字段，不是网络端口）`, kind:"还原" },
+    { name:"载荷长度", cells:[B(b+6, b+8)], note:`${o.plen} 字节，实际可用 ${o.plen}，一致`, kind:"还原" },
+    { name:"载荷", cells:[B(b+8, e)], note:o.payloadNote || "应用层报文（明细见 XML）", kind:"原始" },
+  ];
+}
+
+function rowsMb(b, o) {
+  return o.rows.map(r => ({ name:r.name, cells:[B(b+r.r[0], b+r.r[1])], note:r.note, kind:r.kind || "还原" }));
+}
+
+/* ================= APDU XML 构造（固定演示数据） ================= */
+const r0 = (p, a, b) => p == null ? undefined : [p+a, p+b];
+
+function xmlGet(p, cls, clsName, ln, lnNote, attr) {
+  return X("GetRequest", [], [X("GetRequestNormal", [], [
+    X("InvokeIdAndPriority", [["Value","C1"]], [], r0(p,2,3), "调用标识及优先级（原字节）"),
+    X("AttributeDescriptor", [], [
+      X("ClassId", [["Value",`00 0${cls}`]], [], r0(p,3,5), `类 ${cls} · ${clsName}`),
+      X("InstanceId", [["Value",ln]], [], r0(p,5,11), lnNote),
+      X("AttributeId", [["Value",`0${attr}`]], [], r0(p,11,12), `属性 ${attr}`),
+      X("AccessSelection", [["Value","00"]], [], r0(p,12,13), "未使用访问选择"),
+    ], r0(p,1,13), "普通读取"),
+  ], r0(p,0,13), "GetRequest · 读取")], r0(p,0,13), "");
+}
+const xmlGetB    = p => xmlGet(p, 1, "Data", "00 00 2A 00 00 FF", "逻辑名 0.0.42.0.0.255 · Data · 串号（Gurux 示例对象）", 2);
+const xmlGetReg2 = p => xmlGet(p, 3, "Register", "01 01 08 00 00 FF", "逻辑名 1.0.1.8.0.255 · Register · 正向有功总电能", 2);
+const xmlGetReg3 = p => xmlGet(p, 3, "Register", "01 01 08 00 00 FF", "逻辑名 1.0.1.8.0.255 · Register · 正向有功总电能", 3);
+
+function xmlRespData(p) {
+  return X("GetResponse", [], [X("GetResponseNormal", [], [
+    X("InvokeIdAndPriority", [["Value","C1"]], [], r0(p,2,3), "调用标识及优先级（原字节）"),
+    X("DataAccessResult", [["Value","00"]], [], r0(p,3,4), "读取成功"),
+    X("OctetString", [["Value","30 30 31 32 33 34"]], [], r0(p,4,12), "八位组串（6 字节）· 文本 \"001234\""),
+  ], r0(p,1,12), "普通应答")], r0(p,0,12), "GetResponse · 读取应答");
+}
+function xmlRespReg2(p) {
+  return X("GetResponse", [], [X("GetResponseNormal", [], [
+    X("InvokeIdAndPriority", [["Value","C1"]], [], r0(p,2,3), "调用标识及优先级（原字节）"),
+    X("DataAccessResult", [["Value","00"]], [], r0(p,3,4), "读取成功"),
+    X("OctetString", [["Value","00 00 04 D2"]], [], r0(p,4,10), "原始值 1234（倍率与单位见属性 3 应答）"),
+  ], r0(p,1,10), "普通应答")], r0(p,0,10), "GetResponse · 读取应答");
+}
+function xmlRespReg3(p) {
+  return X("GetResponse", [], [X("GetResponseNormal", [], [
+    X("InvokeIdAndPriority", [["Value","C2"]], [], r0(p,2,3), "调用标识及优先级（原字节）"),
+    X("DataAccessResult", [["Value","00"]], [], r0(p,3,4), "读取成功"),
+    X("OctetString", [["Value","01 1E"]], [], r0(p,4,8), "倍率与单位：×10¹、30=Wh"),
+  ], r0(p,1,8), "普通应答")], r0(p,0,8), "GetResponse · 读取应答");
+}
+function xmlAARQ(p) {
+  return X("AssociationRequest", [], [
+    X("ApplicationContext", [["Value","06 07 60 85 74 05 08 01 01"]], [], r0(p,2,13), "关联上下文 · LN 引用（逻辑名）"),
+    X("SenderAcseRequirements", [["Value","07 80"]], [], r0(p,13,17), "ACSE 要求（07 80 = 含认证位）"),
+    X("MechanismName", [["Value","60 85 74 05 08 02 00"]], [], r0(p,17,26), "认证机制 · 无认证"),
+    X("UserInformation", [["Value","04 0E 01 00 00 00 06 5F 1F 04 00 00 00 10 01 20"]], [], r0(p,26,44),
+      "初始化请求 · 协商一致性 00 00 00 10 · 最大 PDU 288"),
+  ], r0(p,0,44), "AARQ · 建立关联");
+}
+function xmlAarqGmac(p) {
+  return X("AssociationRequest", [], [
+    X("ApplicationContext", [["Value","06 07 60 85 74 05 08 01 01"]], [], r0(p,2,13), "关联上下文 · Suite 0 保护"),
+    X("SenderAcseRequirements", [["Value","07 80"]], [], r0(p,13,17), "ACSE 要求（07 80 = 含认证位）"),
+    X("MechanismName", [["Value","60 85 74 05 08 02 05"]], [], r0(p,17,26), "认证机制 · HLS-GMAC"),
+    X("CallingAEQualifier", [["Value","4D 53 54 2D 54 45 53 54"]], [], r0(p,26,38), "主站系统标题（8 字节）"),
+    X("CallingAuthentication", [["Value","4D 53 54 2D 54 45 53 54"]], [], r0(p,38,50), "认证值 8 字节 · HLS 认证在关联后的方法调用中完成"),
+    X("UserInformation", [["Value","04 0E 01 00 00 00 06 5F 1F 04 00 00 00 10 01 20"]], [], r0(p,50,68),
+      "初始化请求 · 协商一致性 00 00 00 10 · 最大 PDU 288"),
+  ], r0(p,0,68), "AARQ · 建立关联（HLS-GMAC）");
+}
+function xmlAare(p) {
+  return X("AssociationResponse", [], [
+    X("ApplicationContext", [["Value","06 07 60 85 74 05 08 01 01"]], [], r0(p,2,13), "关联上下文 · Suite 0 保护"),
+    X("Result", [["Value","02 01 00"]], [], r0(p,13,18), "关联被接受"),
+    X("ResultSourceDiagnostics", [["Value","A1 03 02 01 0E"]], [], r0(p,18,25), "需要完成 HLS 认证（诊断 0E/14）"),
+    X("RespondingAEQualifier", [["Value","4D 45 54 2D 54 45 53 54"]], [], r0(p,25,37), "电表系统标题（8 字节）"),
+    X("RespondingMechanismName", [["Value","60 85 74 05 08 02 05"]], [], r0(p,41,50), "应答认证机制"),
+    X("Challenge", [["Value","11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF 00"]], [], r0(p,50,70), "HLS 挑战随机数（16 字节）· 应答须在 30 秒内完成"),
+    X("UserInformation", [["Value","04 0E 08 00 06 5F 1F 04 00 00 00 10 10 00 00 07"]], [], r0(p,70,88), "初始化响应 · 协商参数"),
+  ], r0(p,0,88), "AARE · 已接受，等待 HLS 双向认证");
+}
+function xmlHlsAction(p) {
+  return X("ActionRequest", [], [X("ActionRequestNormal", [], [
+    X("InvokeIdAndPriority", [["Value","C1"]], [], r0(p,2,3), "调用标识及优先级"),
+    X("MethodDescriptor", [], [
+      X("ClassId", [["Value","00 0F"]], [], r0(p,3,5), "类 15 · Association LN"),
+      X("InstanceId", [["Value","00 00 28 00 00 FF"]], [], r0(p,5,11), "逻辑名 0.0.40.0.0.255 · Association LN · 当前关联"),
+      X("MethodId", [["Value","01"]], [], r0(p,11,12), "方法 1 · 回复 HLS 挑战"),
+    ], r0(p,1,12), "HLS 挑战应答（认证交互）"),
+    X("MethodInvocationParameters", [], [
+      X("OctetString", [["Value","10 00 00 01 16 A1 B2 C3 D4 E5 F6 07 18 29 3A 4B 5C"]], [], r0(p,13,32),
+        "认证信息 · GMAC 证明完整（控制 10 · 计数器 278 · 标签 12 字节）"),
+    ], r0(p,12,32), "方法参数"),
+  ], r0(p,1,32), "ActionRequest · HLS 认证")], r0(p,0,32), "ActionRequest · HLS 认证");
+}
+function xmlHlsReply(p) {
+  return X("ActionResponse", [], [
+    X("InvokeIdAndPriority", [["Value","C1"]], [], r0(p,2,3), "调用标识及优先级"),
+    X("DataAccessResult", [["Value","00"]], [], r0(p,3,4), "执行成功（HLS 认证通过）"),
+    X("OctetString", [["Value","10 00 00 01 17 5C 4B 3A 29 18 07 F6 E5 D4 C3 B2 A1"]], [], r0(p,6,25),
+      "返回 GMAC 证明（控制 10 · 计数器 279 · 标签 12 字节）"),
+  ], r0(p,0,25), "ActionResponse · HLS 认证成功");
+}
+function xmlProtReq(p, decrypted) {
+  const kids = [
+    X("SecurityControl", [["Value","30"]], [], r0(p,2,3), "加密并认证（Suite 0）"),
+    X("InvocationCounter", [["Value","00 00 01 17"]], [], r0(p,3,7), "调用计数器 279（收发分别递增，离线解析不消耗）"),
+    X("CipheredText", [["Value","5A 17 C3 9E 44 6B D0 28 F1 83 6C 12 E9"], ["Length","13"]], [], r0(p,7,20), "密文 13 字节"),
+    X("AuthenticationTag", [["Value","A5 3F 76 08 D1 2C 45 9B 22 5D 8E 07"]], [], r0(p,20,32), "认证标签（12 字节）"),
+  ];
+  if (decrypted) kids.push(X("DecryptedContent", [], [xmlGetReg2(null)], r0(p,7,20),
+    "解密结构（来源：本帧密文字节；临时参数仅本次分析，不写入复制内容）"));
+  return X("ProtectedRequest", [], [X("GeneralGloGetRequest", [], kids, r0(p,2,32), "GeneralGloGetRequest · 受保护报文")], r0(p,0,32), "Suite 0 受保护");
+}
+function xmlProtResp(p, decrypted) {
+  const kids = [
+    X("SecurityControl", [["Value","30"]], [], r0(p,2,3), "加密并认证（Suite 0）"),
+    X("InvocationCounter", [["Value","00 00 01 18"]], [], r0(p,3,7), "调用计数器 280（收发分别递增，离线解析不消耗）"),
+    X("CipheredText", [["Value","6D 0A F2 55 91 34 7B CE 08 46"], ["Length","10"]], [], r0(p,7,17), "密文 10 字节"),
+    X("AuthenticationTag", [["Value","91 8D 7C 6B 5A 49 38 27 16 05 F4 E3"]], [], r0(p,17,29), "认证标签（12 字节）"),
+  ];
+  if (decrypted) kids.push(X("DecryptedContent", [], [xmlRespReg2(null)], r0(p,7,17),
+    "解密结构（来源：本帧密文字节；临时参数仅本次分析，不写入复制内容）"));
+    return X("ProtectedResponse", [], [X("GeneralGloGetResponse", [], kids, r0(p,2,29), "GeneralGloGetResponse · 受保护报文")], r0(p,0,29), "Suite 0 受保护");
+}
+function xmlRlrq(p) {
+  return X("ReleaseRequest", [["Reason","00"]], [], r0(p,0,3), "RLRQ · 正常释放关联");
+}
+function xmlRlre(p) {
+  return X("ReleaseResponse", [["Result","80 01 00"]], [], r0(p,0,5), "RLRE · 关联已释放");
+}
+function xmlParams(p, txVal) {
+  const tx = txVal === "03 F2" ? 1010 : 128;
+  return X("Unnumbered", [["Control", txVal === "03 F2" ? "93" : "73"]], [
+    X("Parameter", [["Type","05"], ["Value",txVal]], [], r0(p,3,7), `最大发送 PDU（TX）= 0x${txVal.replace(" ","")}（${tx}）`),
+    X("Parameter", [["Type","06"], ["Value",txVal]], [], r0(p,7,11), `最大接收 PDU（RX）= 0x${txVal.replace(" ","")}（${tx}）`),
+    X("Parameter", [["Type","07"], ["Value","00 00 00 01"]], [], r0(p,11,17), "发送窗口 = 1"),
+    X("Parameter", [["Type","08"], ["Value","00 00 00 01"]], [], r0(p,17,23), "接收窗口 = 1"),
+  ], r0(p,0,23), txVal === "03 F2" ? "SNRM · 建链（协商参数见子节点）" : "UA · 建链／断链确认");
+}
+function xmlSegment(p, n, note) {
+  return X("SegmentedPayload", [["Length", String(n)]], [], r0(p,0,n), note);
+}
+
+function xmlHdlc(b, o, apdu) {
+  const n = b + o.len;
+  const infoA = b + 8 + (o.llc ? 3 : 0), infoB = n - 3;
+  return X("HDLCFrame", [], [
+    X("FrameFormat", [], [
+      X("FrameType", [["Value", o.fmt]], [], [b+1,b+3], o.seg ? "帧格式位 1 · 分段" : "帧格式位 1"),
+      X("Length", [["Value", String(o.lenVal)]], [], [b+1,b+3], "两标志间字节数")], [b+1,b+3], "帧格式域"),
+    X("DestinationAddress", [["Value", o.dest]], [], [b+3,b+4], `服务端地址 ${o.destVal}`),
+    X("SourceAddress", [["Value", o.src]], [], [b+4,b+5], `主站地址 ${o.srcVal}`),
+    X("Control", [["Value", o.ctrl], ["Type", o.ctrlType]], [], [b+5,b+6], o.ctrlPlain),
+    o.hcs ? X("HCS", [["Value", o.hcs], ["Result","OK"]], [], [b+6,b+8], "头校验序列（CRC-X.25）") : null,
+    o.llc ? X("LLC", [["Value", o.llc]], [], [b+8,b+11], o.llcNote) : null,
+    o.infoLen ? X("Information", [], [apdu], [infoA, infoB], "信息域") : null,
+    X("FCS", [["Value", o.fcs], ["Result","OK"]], [], [n-3,n-1], "帧校验序列（CRC-X.25）"),
+  ].filter(Boolean), [b, n], "");
+}
+function xmlWrapper(b, o, payload) {
+  const e = b + 8 + o.plen;
+  return X("WrapperFrame", [], [
+    X("Version", [["Value","00 01"]], [], [b,b+2], "协议版本 1"),
+    X("SourcePort", [["Value", o.sportHex]], [], [b+2,b+4], `Wrapper 端口 ${o.sport}（协议字段，不是网络端口）`),
+    X("DestinationPort", [["Value", o.dportHex]], [], [b+4,b+6], `Wrapper 端口 ${o.dport}（协议字段，不是网络端口）`),
+    X("PayloadLength", [["Value", o.plenHex]], [], [b+6,b+8], `${o.plen} 字节`),
+    payload ? X("Payload", [], [payload], [b+8, e], "载荷（Wrapper 不附加链路层校验字段）") : null,
+  ].filter(Boolean), [b, e], "");
+}
+
+/* ================= 固定演示场景 ================= */
+const ctrl46I  = `<span class="bitline">I 帧（信息帧）· N(S)=1 · N(R)=1 · P/F=1</span>`;
+const ctrl46I0 = `<span class="bitline">I 帧（信息帧）· N(S)=0 · N(R)=1 · P/F=1</span>`;
+const ctrl46M  = `<span class="bitline">I 帧（信息帧）· N(S)=0 · N(R)=2 · P/F=1</span>`;
+const CLIENT_46 = { fmt:"A0 19", dest:"03", destVal:1, src:"21", srcVal:16, ctrl:"32", ctrlType:"I", ctrlNote:ctrl46I, ctrlPlain:"I 帧 · N(S)=1 · N(R)=1 · P/F=1", hcs:"6F D8", llc:"E6 E6 00", llcNote:"E6 E6 00 · 链路服务（主站→电表）" };
+const METER_46  = { dest:"21", destVal:16, src:"03", srcVal:1, ctrl:"50", ctrlType:"I", ctrlNote:ctrl46M, ctrlPlain:"I 帧 · N(S)=0 · N(R)=2 · P/F=1", llc:"E6 E7 00", llcNote:"E6 E7 00 · 链路服务（电表→主站）" };
+
+function frame46(hex, o, apdu, extra) {
+  return Object.assign({
+    hex, status:"ok", dir:o.dir, proto:"IEC 62056-46（HDLC）", summary:o.summary,
+    fld: b => rowsHdlc(b, o), xml: b => xmlHdlc(b, o, apdu(b + 8 + (o.llc ? 3 : 0))),
+  }, extra || {});
+}
+function frame47(hex, o, apdu, extra) {
+  return Object.assign({
+    hex, status:"ok", dir:o.dir, proto:"IEC 62056-47（Wrapper）", summary:o.summary,
+    fld: b => rowsWrapper(b, o), xml: b => xmlWrapper(b, o, apdu ? apdu(b + 8) : null),
+  }, extra || {});
+}
+const CLIENT_47 = { sport:16, dport:1, sportHex:"00 10", dportHex:"00 01" };
+const METER_47  = { sport:1, dport:16, sportHex:"00 01", dportHex:"00 10" };
+
+const SCENARIOS = [
+  { id:"a", label:"645 · 样例 A（前导+重复帧）", parser:"dlt645.2007", frames:[
+    { hex:"FE FE 68 39 02 50 79 08 13 68 11 04 33 32 35 33 D1 16",
+      status:"ok", dir:"主站→电表", proto:"DL/T 645-2007", summary:"读数据 · 0002FF00 当前反向有功电能数据块",
+      fld: b => rows645(b, { fe:2, L:4, addrNo:"130879500239",
+        addrNote:"传输顺序 39 02 50 79 08 13；表号 130879500239（正常阅读顺序，保留前导零）",
+        ctrl:{ d7:0, d6:0, d5:0, fn:"11", fnName:"读数据" },
+        data:[{ name:"数据域 · 数据标识", r:[0,4], note:"减 33H：33 32 35 33 → 04 32 02 00 → 标识 0002FF00 · 当前反向有功电能数据块",
+          cell2:{ s:"0002FF00 · 当前反向有功电能数据块", kind:"catalog" } }],
+        csRecv:"D1", csCalc:"D1", csOk:true }) },
+    { hex:"68 39 02 50 79 08 13 68 11 04 33 32 35 33 D1 16",
+      status:"ok", dir:"主站→电表", proto:"DL/T 645-2007", summary:"读数据 · 0002FF00 当前反向有功电能数据块（与帧 1 重复）",
+      fld: b => rows645(b, { L:4, addrNo:"130879500239",
+        addrNote:"传输顺序 39 02 50 79 08 13；表号 130879500239（正常阅读顺序，保留前导零）",
+        ctrl:{ d7:0, d6:0, d5:0, fn:"11", fnName:"读数据" },
+        data:[{ name:"数据域 · 数据标识", r:[0,4], note:"减 33H：33 32 35 33 → 04 32 02 00 → 标识 0002FF00 · 当前反向有功电能数据块",
+          cell2:{ s:"0002FF00 · 当前反向有功电能数据块", kind:"catalog" } }],
+        csRecv:"D1", csCalc:"D1", csOk:true }) },
+  ]},
+  { id:"bad", label:"645 · 坏帧与杂字节", parser:"dlt645.2007", frames:[
+    { hex:"AA 55", status:"unk", dir:"未判断", proto:"未识别数据", summary:"杂字节 2 字节，已按原文保留", fld:() => [], copy:"AA 55" },
+    { hex:"68 01 00 00 00 00 00 68 11 04 33 33 33",
+      status:"incomplete", dir:"未判断", proto:"DL/T 645-2007",
+      summary:"数据不完整：长度声明 4 字节，实际可用 3；剩余原文已保留，等待补齐或修正", fld:() => [],
+      copy:"68 01 00 00 00 00 00 68 11 04 33 33 33" },
+    { hex:"68 39 02 50 79 08 13 68 11 04 33 32 35 33 D0 16",
+      status:"frame-error", dir:"主站→电表", proto:"DL/T 645-2007", summary:"读数据 · 0002FF00 当前反向有功电能数据块（校验不符）",
+      fld: b => rows645(b, { L:4, addrNo:"130879500239",
+        addrNote:"传输顺序 39 02 50 79 08 13；表号 130879500239（正常阅读顺序，保留前导零）",
+        ctrl:{ d7:0, d6:0, d5:0, fn:"11", fnName:"读数据" },
+        data:[{ name:"数据域 · 数据标识", r:[0,4], note:"减 33H：33 32 35 33 → 04 32 02 00 → 标识 0002FF00 · 当前反向有功电能数据块",
+          cell2:{ s:"0002FF00 · 当前反向有功电能数据块", kind:"catalog" } }],
+        csRecv:"D0", csCalc:"D1", csOk:false }),
+      errs: b => [{ level:"err", title:"校验不符", detail:"计算 CS = D1，实收 D0。帧内字段仍按原文展示，后续帧独立解析。", bytes:[b+14, b+15] }] },
+    { hex:"68 39 02 50 79 08 13 68 11 04 33 32 35 33 D1 16",
+      status:"ok", dir:"主站→电表", proto:"DL/T 645-2007", summary:"读数据 · 0002FF00 当前反向有功电能数据块",
+      fld: b => rows645(b, { L:4, addrNo:"130879500239",
+        addrNote:"传输顺序 39 02 50 79 08 13；表号 130879500239（正常阅读顺序，保留前导零）",
+        ctrl:{ d7:0, d6:0, d5:0, fn:"11", fnName:"读数据" },
+        data:[{ name:"数据域 · 数据标识", r:[0,4], note:"减 33H：33 32 35 33 → 04 32 02 00 → 标识 0002FF00 · 当前反向有功电能数据块",
+          cell2:{ s:"0002FF00 · 当前反向有功电能数据块", kind:"catalog" } }],
+        csRecv:"D1", csCalc:"D1", csOk:true }) },
+    { hex:"68 01 00 00 00 00 00 68 18 02 33 33 51 16",
+      status:"part", dir:"主站→电表", proto:"DL/T 645-2007", summary:"未知功能码 18（主站方向）",
+      fld: b => rows645(b, { L:2,
+        addrNote:"传输顺序 01 00 00 00 00 00；表号 000000000001（正常阅读顺序）",
+        ctrl:{ d7:0, d6:0, d5:0, fn:"18", fnName:"未知功能码" },
+        data:[{ name:"数据域", r:[0,2], note:"功能码 18 未收录：保留 2 字节原始数据，不解码含义", kind:"原始" }],
+        csRecv:"51", csCalc:"51", csOk:true }) },
+    { hex:"68 39 02 50 79 08 13 68 C1 01 35 E6 16",
+      status:"ok", dir:"电表→主站", proto:"DL/T 645-2007", summary:"异常应答 · 读数据 · 无请求数据",
+      fld: b => rows645(b, { L:1, addrNo:"130879500239",
+        addrNote:"传输顺序 39 02 50 79 08 13；表号 130879500239（正常阅读顺序，保留前导零）",
+        ctrl:{ d7:1, d6:1, d5:0, fn:"01", fnName:"读数据" },
+        data:[{ name:"数据域 · 异常信息 ERR", r:[0,1], note:"减 33H 后 02：无请求数据" }],
+        csRecv:"E6", csCalc:"E6", csOk:true }) },
+    { hex:"00 7F", status:"unk", dir:"未判断", proto:"未识别数据", summary:"杂字节 2 字节，已按原文保留", fld:() => [], copy:"00 7F" },
+  ]},
+  { id:"write", label:"645 · 写入与读地址", parser:"dlt645.2007", frames:[
+    { hex:"68 01 00 00 00 00 00 68 14 10 33 33 33 33 33 33 33 33 33 33 33 33 AB 89 67 45 39 16",
+      status:"ok", dir:"主站→电表", proto:"DL/T 645-2007", summary:"写数据 · 00000000 当前组合有功总电能 ← 123456.78 kWh", sensitive:true,
+      fld: b => rows645(b, { L:16,
+        addrNote:"传输顺序 01 00 00 00 00 00；表号 000000000001（正常阅读顺序）",
+        ctrl:{ d7:0, d6:0, d5:0, fn:"14", fnName:"写数据" },
+        data:[
+          { name:"数据域 · 数据标识", r:[0,4], note:"减 33H：33 33 33 33 → 00 00 00 00 → 标识 00000000 · 当前组合有功总电能",
+            cell2:{ s:"00000000 · 当前组合有功总电能", kind:"catalog" } },
+          { name:"数据域 · 权限及密码", r:[4,8], masked:true, note:"PA P0 P1 P2 · 默认遮挡，原字节见「原始字节」", kind:"原始" },
+          { name:"数据域 · 操作者代码", r:[8,12], note:"00 00 00 00（操作者编码，按站点约定解释）" },
+          { name:"数据域 · 写入值", r:[12,16], note:"减 33H：78 56 34 12 → 123456.78 kWh（BCD 4.2，传输为小端字节序）" },
+        ], csRecv:"39", csCalc:"39", csOk:true }) },
+    { hex:"68 01 00 00 00 00 00 68 94 00 65 16",
+      status:"ok", dir:"电表→主站", proto:"DL/T 645-2007", summary:"写数据应答 · 写入成功确认（无数据域）",
+      fld: b => rows645(b, { L:0,
+        addrNote:"传输顺序 01 00 00 00 00 00；表号 000000000001（正常阅读顺序）",
+        ctrl:{ d7:1, d6:0, d5:0, fn:"14", fnName:"写数据" },
+        data:[{ name:"数据域", note:"无（正常确认不带数据）" }],
+        csRecv:"65", csCalc:"65", csOk:true }) },
+    { hex:"68 AA AA AA AA AA AA 68 13 00 DF 16",
+      status:"ok", dir:"主站→电表", proto:"DL/T 645-2007", summary:"读通信地址 · 广播（地址域全 AA）",
+      fld: b => rows645(b, { L:0,
+        addrNote:"传输顺序 AA AA AA AA AA AA；广播地址（全 AA）",
+        ctrl:{ d7:0, d6:0, d5:0, fn:"13", fnName:"读通信地址" },
+        data:[{ name:"数据域", note:"无（读地址请求不带数据域）" }],
+        csRecv:"DF", csCalc:"DF", csOk:true }) },
+    { hex:"68 01 00 00 00 00 00 68 93 06 6C 35 83 AC 3B 46 BB 16",
+      status:"ok", dir:"电表→主站", proto:"DL/T 645-2007", summary:"读通信地址应答 · 表号 130879500239",
+      fld: b => rows645(b, { L:6,
+        addrNote:"传输顺序 01 00 00 00 00 00；表号 000000000001（正常阅读顺序）",
+        ctrl:{ d7:1, d6:0, d5:0, fn:"13", fnName:"读通信地址" },
+        data:[{ name:"数据域 · 通信地址", r:[0,6], note:"减 33H：6C 35 83 AC 3B 46 → 39 02 50 79 08 13；表号 130879500239（正常阅读顺序）",
+          cell2:{ s:"表号 130879500239", kind:"derive" } }],
+        csRecv:"BB", csCalc:"BB", csOk:true }) },
+  ]},
+  { id:"46", label:"46 · 建链与读表（样例 B）", parser:"iec46", frames:[
+    frame46("7E A0 20 03 21 93 7D D9 81 80 14 05 02 03 F2 06 02 03 F2 07 04 00 00 00 01 08 04 00 00 00 01 0A 75 7E",
+      { dir:"主站→电表", summary:"SNRM · 建链（协商参数见子节点）", fmt:"A0 20", lenVal:32, len:34,
+        dest:"03", destVal:1, src:"21", srcVal:16, ctrl:"93", ctrlType:"U",
+        ctrlNote:`<span class="bitline">U 帧（无编号）· SNRM 建链请求</span>`, ctrlPlain:"U 帧 · SNRM 建链请求",
+        hcs:"7D D9", infoLen:23, infoNote:"协商参数 23 字节（明细见 XML 子节点）", fcs:"0A 75" },
+      p => xmlParams(p, "03 F2")),
+    frame46("7E A0 20 21 03 73 73 98 81 80 14 05 02 00 80 06 02 00 80 07 04 00 00 00 01 08 04 00 00 00 01 CE 6A 7E",
+      { dir:"电表→主站", summary:"UA · 建链确认（协商参数见子节点）", fmt:"A0 20", lenVal:32, len:34,
+        dest:"21", destVal:16, src:"03", srcVal:1, ctrl:"73", ctrlType:"U",
+        ctrlNote:`<span class="bitline">U 帧（无编号）· UA 建链／断链确认</span>`, ctrlPlain:"U 帧 · UA 建链／断链确认",
+        hcs:"73 98", infoLen:23, infoNote:"协商参数 23 字节（明细见 XML 子节点）", fcs:"CE 6A" },
+      p => xmlParams(p, "00 80")),
+    frame46("7E A0 19 03 21 32 6F D8 E6 E6 00 C0 01 C1 00 01 00 00 2A 00 00 FF 02 00 12 80 7E",
+      Object.assign({ dir:"主站→电表", summary:"GetRequest · 读取 0.0.42.0.0.255 属性 2（规格样例 B）", lenVal:25, len:27,
+        infoLen:16, infoNote:"GetRequest · 读取（13 字节）", fcs:"12 80" }, CLIENT_46),
+      p => xmlGetB(p)),
+    frame46("7E A0 18 21 03 50 C0 22 E6 E7 00 C4 01 C1 00 09 06 30 30 31 32 33 34 76 90 7E",
+      Object.assign({ dir:"电表→主站", summary:"GetResponse · 八位组串（6 字节）· 文本 \"001234\"", fmt:"A0 18", lenVal:24, len:26,
+        hcs:"C0 22", infoLen:15, fcs:"76 90" }, METER_46),
+      p => xmlRespData(p)),
+    frame46("7E A0 19 03 21 32 6F D8 E6 E6 00 C0 01 C1 00 03 01 01 08 00 00 FF 02 00 B4 88 7E",
+      Object.assign({ dir:"主站→电表", summary:"GetRequest · 读取 1.0.1.8.0.255 属性 2", lenVal:25, len:27,
+        infoLen:16, infoNote:"GetRequest · 读取（13 字节）", fcs:"B4 88" }, CLIENT_46),
+      p => xmlGetReg2(p)),
+    frame46("7E A0 16 21 03 50 82 8C E6 E7 00 C4 01 C1 00 09 06 00 00 04 D2 EC CC 7E",
+      Object.assign({ dir:"电表→主站", summary:"GetResponse · 原始值 1234（倍率另见属性 3）", fmt:"A0 16", lenVal:22, len:24,
+        hcs:"82 8C", infoLen:13, fcs:"EC CC" }, METER_46),
+      p => xmlRespReg2(p),
+      { pairNote:{ src:8, text:`原始值 1234 × 10<sup>1</sup> = 12340 Wh ——倍率与单位来自同逻辑名属性 3（帧 7 请求、帧 8 应答），仅因调用标识可确定配对才补充。` } }),
+    frame46("7E A0 19 03 21 32 6F D8 E6 E6 00 C0 01 C2 00 03 01 01 08 00 00 FF 03 00 DF 6F 7E",
+      Object.assign({ dir:"主站→电表", summary:"GetRequest · 读取 1.0.1.8.0.255 属性 3", lenVal:25, len:27,
+        infoLen:16, infoNote:"GetRequest · 读取（13 字节）", fcs:"DF 6F" }, CLIENT_46),
+      p => xmlGetReg3(p)),
+    frame46("7E A0 14 21 03 50 F4 B5 E6 E7 00 C4 01 C2 00 09 02 01 1E 04 98 7E",
+      Object.assign({ dir:"电表→主站", summary:"GetResponse · 倍率与单位（×10¹、Wh）", fmt:"A0 14", lenVal:20, len:22,
+        hcs:"F4 B5", infoLen:11, fcs:"04 98" }, METER_46),
+      p => xmlRespReg3(p)),
+    frame46("7E A0 07 03 21 53 03 C7 7E",
+      { dir:"主站→电表", summary:"DISC · 断链", fmt:"A0 07", lenVal:7, len:9,
+        dest:"03", destVal:1, src:"21", srcVal:16, ctrl:"53", ctrlType:"U",
+        ctrlNote:`<span class="bitline">U 帧（无编号）· DISC 断链请求</span>`, ctrlPlain:"U 帧 · DISC 断链请求",
+        hcs:null, llc:null, infoLen:0, fcs:"03 C7" },
+      () => null),
+    frame46("7E A0 07 21 03 73 01 40 7E",
+      { dir:"电表→主站", summary:"UA · 断链确认", fmt:"A0 07", lenVal:7, len:9,
+        dest:"21", destVal:16, src:"03", srcVal:1, ctrl:"73", ctrlType:"U",
+        ctrlNote:`<span class="bitline">U 帧（无编号）· UA 建链／断链确认</span>`, ctrlPlain:"U 帧 · UA 建链／断链确认",
+        hcs:null, llc:null, infoLen:0, fcs:"01 40" },
+      () => null),
+  ]},
+  { id:"seg", label:"46 · 分段重组", parser:"iec46", frames:[
+    frame46("7E A8 20 03 21 30 CC 14 E6 E6 00 60 2A A1 09 06 07 60 85 74 05 08 01 01 8A 02 07 80 8B 07 60 CE 57 7E",
+      Object.assign({ dir:"主站→电表", summary:"AARQ 第 1 段 · 分段帧（有后续段）", fmt:"A8 20", seg:true, lenVal:32, len:34,
+        ctrl:"30", ctrlType:"I", ctrlNote:ctrl46I0, ctrlPlain:"I 帧 · N(S)=0 · N(R)=1 · P/F=1",
+        hcs:"CC 14", infoLen:23, infoNote:"AARQ 第 1 段（20 字节载荷）", fcs:"CE 57" }, CLIENT_46),
+      p => xmlSegment(p, 20, "分段载荷：需与同源分段拼合后完整解释"),
+      { segCard:{ reasm:true, text:"本帧为分段传输的第 1 段，与帧 2（同源地址、连续分段）属同一次传输。每帧仍保留各自完整的 XML。" } }),
+    frame46("7E A0 24 03 21 30 00 3C E6 E6 00 85 74 05 08 02 00 BE 10 04 0E 01 00 00 00 06 5F 1F 04 00 00 00 10 01 20 09 F3 7E",
+      Object.assign({ dir:"主站→电表", summary:"AARQ 第 2 段 · 分段传输完成", fmt:"A0 24", lenVal:36, len:38,
+        ctrl:"30", ctrlType:"I", ctrlNote:ctrl46I0, ctrlPlain:"I 帧 · N(S)=0 · N(R)=1 · P/F=1",
+        hcs:"00 3C", infoLen:27, infoNote:"AARQ 第 2 段（24 字节载荷，分段传输完成）", fcs:"09 F3" }, CLIENT_46),
+      p => xmlSegment(p, 24, "分段续段（与帧 1 同一次传输）")),
+    frame46("7E A8 14 03 21 32 C0 09 E6 E6 00 C0 01 C1 00 03 01 01 08 FD E8 7E",
+      Object.assign({ dir:"主站→电表", summary:"GET 请求第 1 段 · 分段帧（未见后续段）", fmt:"A8 14", seg:true, lenVal:20, len:22,
+        hcs:"C0 09", infoLen:11, infoNote:"GET 请求第 1 段（8 字节载荷）", fcs:"FD E8" }, CLIENT_46),
+      p => xmlSegment(p, 8, "分段载荷：未见同源后续段"),
+      { segCard:{ text:"" } }),
+  ]},
+  { id:"47", label:"47 · 同一 GET 两次封装", parser:"iec47", frames:[
+    frame47("00 01 00 10 00 01 00 2C 60 2A A1 09 06 07 60 85 74 05 08 01 01 8A 02 07 80 8B 07 60 85 74 05 08 02 00 BE 10 04 0E 01 00 00 00 06 5F 1F 04 00 00 00 10 01 20",
+      Object.assign({ dir:"主站→电表", summary:"AssociationRequest · 建立关联（AARQ）", plen:44, plenHex:"00 2C" }, CLIENT_47),
+      p => xmlAARQ(p)),
+    frame47("00 01 00 10 00 01 00 0D C0 01 C1 00 01 00 00 2A 00 00 FF 02 00",
+      Object.assign({ dir:"主站→电表", summary:"GetRequest · 读取 0.0.42.0.0.255 属性 2", plen:13, plenHex:"00 0D" }, CLIENT_47),
+      p => xmlGetB(p)),
+    frame47("00 01 00 10 00 01 00 0D C0 01 C1 00 01 00 00 2A 00 00 FF 02 00",
+      Object.assign({ dir:"主站→电表", summary:"GetRequest · 读取 0.0.42.0.0.255 属性 2（与帧 2 重复，两条独立记录）", plen:13, plenHex:"00 0D" }, CLIENT_47),
+      p => xmlGetB(p)),
+    frame47("00 01 00 10 00 01 00 03 62 01 00",
+      Object.assign({ dir:"主站→电表", summary:"ReleaseRequest · 正常释放关联", plen:3, plenHex:"00 03" }, CLIENT_47),
+      p => xmlRlrq(p)),
+    frame47("00 01 00 01 00 10 00 05 63 03 80 01 00",
+      Object.assign({ dir:"电表→主站", summary:"ReleaseResponse · 关联已释放", plen:5, plenHex:"00 05" }, METER_47),
+      p => xmlRlre(p)),
+  ]},
+  { id:"crypto", label:"47 · HLS 认证与受保护 GET", parser:"iec47", frames:[
+    frame47("00 01 00 10 00 01 00 44 60 42 A1 09 06 07 60 85 74 05 08 01 01 8A 02 07 80 8B 07 60 85 74 05 08 02 05 A6 0A 04 08 4D 53 54 2D 54 45 53 54 AC 0A 80 08 4D 53 54 2D 54 45 53 54 BE 10 04 0E 01 00 00 00 06 5F 1F 04 00 00 00 10 01 20",
+      Object.assign({ dir:"主站→电表", summary:"AssociationRequest · 关联请求（HLS-GMAC）", plen:68, plenHex:"00 44" }, CLIENT_47),
+      p => xmlAarqGmac(p)),
+    frame47("00 01 00 01 00 10 00 58 61 56 A1 09 06 07 60 85 74 05 08 01 01 A2 03 02 01 00 A3 05 A1 03 02 01 0E A4 0A 04 08 4D 45 54 2D 54 45 53 54 88 02 07 80 89 07 60 85 74 05 08 02 05 AA 12 80 10 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF 00 BE 10 04 0E 08 00 06 5F 1F 04 00 00 00 10 10 00 00 07",
+      Object.assign({ dir:"电表→主站", summary:"AssociationResponse · 已接受，等待 HLS 双向认证（挑战随机数见子节点）", plen:88, plenHex:"00 58" }, METER_47),
+      p => xmlAare(p)),
+    frame47("00 01 00 10 00 01 00 20 C3 01 C1 00 0F 00 00 28 00 00 FF 01 01 09 11 10 00 00 01 16 A1 B2 C3 D4 E5 F6 07 18 29 3A 4B 5C",
+      Object.assign({ dir:"主站→电表", summary:"ActionRequest · HLS 挑战应答（GMAC 证明完整）", plen:32, plenHex:"00 20" }, CLIENT_47),
+      p => xmlHlsAction(p)),
+    frame47("00 01 00 01 00 10 00 19 C7 01 C1 00 01 00 09 11 10 00 00 01 17 5C 4B 3A 29 18 07 F6 E5 D4 C3 B2 A1",
+      Object.assign({ dir:"电表→主站", summary:"ActionResponse · HLS 认证成功", plen:25, plenHex:"00 19" }, METER_47),
+      p => xmlHlsReply(p)),
+    frame47("00 01 00 10 00 01 00 20 C8 1E 30 00 00 01 17 5A 17 C3 9E 44 6B D0 28 F1 83 6C 12 E9 A5 3F 76 08 D1 2C 45 9B 22 5D 8E 07",
+      Object.assign({ dir:"主站→电表", summary:"受保护 GetRequest（加密并认证 · Suite 0）", plen:32, plenHex:"00 20",
+        payloadNote:"受保护报文（Suite 0）——明细见 XML 与「受保护报文」卡片" }, CLIENT_47),
+      p => xmlProtReq(p, state.crypto === "ok"),
+      { protected:{ ctrlLabel:"30（加密并认证）", counter:"00 00 01 17（279）", cipherLen:13 } }),
+    frame47("00 01 00 01 00 10 00 1D CC 1B 30 00 00 01 18 6D 0A F2 55 91 34 7B CE 08 46 91 8D 7C 6B 5A 49 38 27 16 05 F4 E3",
+      Object.assign({ dir:"电表→主站", summary:"受保护 GetResponse（加密并认证 · Suite 0）", plen:29, plenHex:"00 1D",
+        payloadNote:"受保护报文（Suite 0）——明细见 XML 与「受保护报文」卡片" }, METER_47),
+      p => xmlProtResp(p, state.crypto === "ok"),
+      { protected:{ ctrlLabel:"30（加密并认证）", counter:"00 00 01 18（280）", cipherLen:10 } }),
+  ]},
+  { id:"rtu", label:"插件 · Modbus RTU", parser:"modbus.rtu", frames:[
+    { hex:"01 03 00 00 00 02 C4 0B", status:"ok", dir:"主站→从站", proto:"Modbus RTU", summary:"读保持寄存器 0x0000 × 2",
+      fld: b => rowsMb(b, { rows:[
+        { name:"从站地址", r:[0,1], note:"地址 1", kind:"原始" },
+        { name:"功能码", r:[1,2], note:"03 · 读保持寄存器" },
+        { name:"起始地址", r:[2,4], note:"0x0000" },
+        { name:"寄存器数量", r:[4,6], note:"2 个" },
+        { name:"CRC", r:[6,8], note:"CRC-16/MODBUS，低字节在前，相符" },
+      ] }) },
+    { hex:"01 03 04 12 34 56 78 81 07", status:"ok", dir:"从站→主站", proto:"Modbus RTU", summary:"读保持寄存器应答 · 4660、22136",
+      fld: b => rowsMb(b, { rows:[
+        { name:"从站地址", r:[0,1], note:"地址 1", kind:"原始" },
+        { name:"功能码", r:[1,2], note:"03 · 读保持寄存器应答" },
+        { name:"数据字节数", r:[2,3], note:"4 字节" },
+        { name:"寄存器值", r:[3,7], note:"4660、22136（0x1234、0x5678）" },
+        { name:"CRC", r:[7,9], note:"CRC-16/MODBUS，低字节在前，相符" },
+      ] }) },
+  ]},
+  { id:"rtuErr", label:"插件 · 解析器异常隔离", parser:"modbus.rtu",
+    parserError:"解析器在偏移 8 返回了越界范围（20–48，输入仅 12 字节）",
+    frames:[
+    { hex:"01 03 00 00 00 02 C4 0B", status:"ok", dir:"主站→从站", proto:"Modbus RTU", summary:"读保持寄存器 0x0000 × 2",
+      fld: b => rowsMb(b, { rows:[
+        { name:"从站地址", r:[0,1], note:"地址 1", kind:"原始" },
+        { name:"功能码", r:[1,2], note:"03 · 读保持寄存器" },
+        { name:"起始地址", r:[2,4], note:"0x0000" },
+        { name:"寄存器数量", r:[4,6], note:"2 个" },
+        { name:"CRC", r:[6,8], note:"CRC-16/MODBUS，低字节在前，相符" },
+      ] }) },
+  ]},
+];
+
+/* 装载：为每帧分配输入偏移并固化字段/诊断/复制文本 */
+for (const s of SCENARIOS) {
+  let off = 0;
+  for (const f of s.frames) {
+    f.arr = f.hex.trim().split(/\s+/).map(x => parseInt(x, 16));
+    f.start = off; f.end = off + f.arr.length;
+    f.copy = f.hex.trim();
+    f.fields = f.fld ? f.fld(f.start) : [];
+    f.errors = f.errs ? f.errs(f.start) : [];
+    off = f.end;
+  }
+  s.hex = s.frames.map(f => f.hex.trim()).join("\n");
+  s.bytes = s.frames.flatMap(f => f.arr);
+  s.total = off;
+}
+
+/* ================= 输入统计（仅字符计数，非解析） ================= */
+function inputStats(text) {
+  let hex = 0, bad = 0;
+  for (const c of text) { if (/[0-9a-fA-F]/.test(c)) hex++; else if (!/\s/.test(c)) bad++; }
+  return { bytes: hex >> 1, odd: hex & 1, bad };
+}
+function setStatus(markStaleIfParsed = true) {
+  const st = inputStats($("#hex").value);
+  $("#byteCount").textContent = `${st.bytes} 字节${st.odd ? "（末尾半个字节）" : ""} · ${$("#hex").value.length} 字符`;
+  const probs = $("#inProblems");
+  if (st.bad || st.odd) { probs.textContent = `${st.bad + st.odd} 个输入问题`; probs.classList.remove("hidden"); }
+  else probs.classList.add("hidden");
+  if (markStaleIfParsed && state.scenario) markStale();
+}
+function markStale() {
+  state.stale = true;
+  $("#stale").classList.remove("hidden");
+  $("#staleWrap").style.opacity = .55;
+}
+
+/* ================= 渲染 ================= */
+function render() {
+  renderScenarios();
+  const s = state.scenario;
+  $("#emptyState").classList.toggle("hidden", !!s);
+  $("#resultBody").classList.toggle("hidden", !s);
+  $("#parserHint").textContent = PARSER_HINT[state.parser];
+  if (!s) { $("#cryptoCard").classList.add("hidden"); return; }
+  renderSummary(s);
+  const pe = $("#parserError");
+  if (s.parserError) {
+    pe.innerHTML = `<strong>解析器异常 · ${esc(state.parser)}</strong><br>${esc(s.parserError)}。<br>
+      输入与本次已产出的结果已保留，未被影响的部分继续可用；也可以切换其他解析器对照同一原文。
+      <div class="actions"><button class="btn small" id="copyDiag">复制诊断信息</button></div>`;
+    pe.classList.remove("hidden");
+    $("#copyDiag").addEventListener("click", () => copyText(
+      `MyDebugTools 协议解析（原型）\n页面 协议解析\n动作 解析\n解析器 ${state.parser}\n原因 ${s.parserError}`, "已复制诊断信息"));
+  } else pe.classList.add("hidden");
+  renderFrameList(s);
+  renderDetail(s);
+  renderCrypto(s);
+}
+function renderSummary(s) {
+  const counts = { all:s.frames.length, ok:0, part:0, "frame-error":0, incomplete:0, unk:0 };
+  for (const f of s.frames) if (counts[f.status] !== undefined) counts[f.status]++;
+  const wrap = $("#summaryChips"); wrap.innerHTML = "";
+  const mk = (key, label, cls) => {
+    const b = h("button", `chip ${cls}`, `<span class="n">${counts[key]}</span> ${label}`);
+    b.setAttribute("aria-pressed", String(state.filter === key));
+    b.addEventListener("click", () => { state.filter = key; render(); });
+    wrap.appendChild(b);
+  };
+  mk("all", "全部帧", ""); mk("ok", "成功", "ok"); mk("part", "部分解析", "part");
+  mk("frame-error", "帧错误", "err"); mk("incomplete", "数据不完整", "warn"); mk("unk", "未识别", "unk");
+}
+function renderFrameList(s) {
+  const ul = $("#frameList"); ul.innerHTML = "";
+  const shown = s.frames.map((f, i) => [f, i]).filter(([f]) => state.filter === "all" || f.status === state.filter);
+  $("#frameCount").textContent = `帧（显示 ${shown.length} / 共 ${s.frames.length}）`;
+  for (const [f, i] of shown) {
+    const meta = STATUS_META[f.status] ?? STATUS_META.unk;
+    const li = h("li");
+    const b = h("button", "frow",
+      `<span class="f1"><span class="st ${meta[0]}">${meta[1]} ${meta[2]}</span><span>帧 ${i + 1} · ${esc(f.proto)}</span></span>
+       <span class="f2">${esc(f.dir)} · 偏移 ${f.start}–${f.end - 1} · ${f.end - f.start} 字节<br>${esc(f.summary)}</span>`);
+    b.setAttribute("role", "option"); b.setAttribute("aria-selected", String(i === state.selected));
+    b.addEventListener("click", () => { state.selected = i; state.tab = "interp"; state.pin = null; render(); });
+    li.appendChild(b); ul.appendChild(li);
+  }
+}
+function renderDetail(s) {
+  const d = $("#frameDetail"); d.innerHTML = "";
+  const f = s.frames[state.selected];
+  if (!f) { d.appendChild(h("div", "aux", "没有选中帧。")); return; }
+  const i = state.selected;
+  d.appendChild(h("div", "fd-head", `<div class="fd-title">帧 ${i + 1} · ${esc(f.proto)} · ${esc(f.dir)}</div><div class="fd-actions"></div>`));
+  d.appendChild(h("div", "fd-summary", `偏移 ${f.start}–${f.end - 1} · ${f.end - f.start} 字节 · ${esc(f.summary)}`));
+  const acts = d.querySelector(".fd-actions");
+  const mkBtn = (label, fn) => { const b = h("button", "btn small", label); b.addEventListener("click", fn); acts.appendChild(b); };
+  mkBtn("复制原文", () => {
+    copyText(f.copy, `已复制帧 ${i + 1} 原文（${f.end - f.start} 字节）`);
+    if (f.sensitive) toast("已复制。原文含权限、密码与操作者代码字节，分享前请脱敏。", true);
+  });
+  if (f.fields.length) mkBtn("复制字段列表", () => copyText(fieldListText(f, i), `已复制帧 ${i + 1} 字段列表`));
+  const tree = f.xml ? f.xml(f.start) : null;
+  if (tree) mkBtn("复制 XML", () => copyText(xmlDoc(tree), `已复制帧 ${i + 1} XML（单根元素，可被通用 XML 解析器读取）`));
+
+  const errCount = f.errors.length + (f.protected && state.crypto === "bad" ? 1 : 0);
+  const tabs = h("nav", "fd-tabs");
+  for (const [id, label] of [["interp", "解读"], ["raw", "原始字节"], ["diag", `诊断${errCount ? ` <span class="cnt">(${errCount})</span>` : ""}`]]) {
+    const b = h("button", "", label); b.setAttribute("aria-selected", String(state.tab === id));
+    b.addEventListener("click", () => { state.tab = id; render(); });
+    tabs.appendChild(b);
+  }
+  d.appendChild(tabs);
+  const body = h("div", "fd-body");
+  if (state.tab === "interp") body.appendChild(interpView(f, s, i, tree));
+  else if (state.tab === "raw") body.appendChild(rawView(s));
+  else body.appendChild(diagView(f));
+  d.appendChild(body);
+}
+function interpView(f, s, i, tree) {
+  const wrap = h("div");
+  wrap.appendChild(fieldsTable(f));
+  if (tree) { const xml = h("div", "xmlwrap", `<pre class="xml">${xmlHtml(tree, 0)}</pre>`); wrap.appendChild(xml); wireXmlLocate(xml); }
+  if (f.pairNote) wrap.appendChild(h("div", "reasm", `<span class="r-title">补充解释</span>　${f.pairNote.text} <span class="kind derive">来源：帧 ${f.pairNote.src}</span>`));
+  if (f.segCard) {
+    if (f.segCard.reasm) {
+      const card = h("div", "reasm", `<span class="r-title">分段重组</span>　${f.segCard.text}`);
+      const btn = h("button", "btn small", "查看重组结果");
+      const det = $("#frameDetail");
+      btn.addEventListener("click", () => {
+        det.querySelectorAll(".reasm.live").forEach(e => e.remove());
+        det.appendChild(h("div", "reasm live", `<span class="r-title">重组结果 · 来源帧 ${i + 1}、${i + 2}</span>
+          <span class="aux">两段同源分段拼合为一次传输的 AARQ（重组视图不映射原始字节位置）：</span>
+          <div class="xmlwrap"><pre class="xml">${xmlHtml(xmlAARQ(null), 0)}</pre></div>`));
+      });
+      card.appendChild(h("div", "fd-actions", "")).appendChild(btn);
+      wrap.appendChild(card);
+    } else wrap.appendChild(h("div", "reasm", `<span class="r-title">分段不完整</span>　本帧为分段帧，但输入中未发现同源后续段。缺段时保留片段，不跨会话拼接。`));
+  }
+  return wrap;
+}
+function fieldsTable(f) {
+  const tb = h("table", "fields");
+  tb.innerHTML = "<thead><tr><th>帧域</th><th>数据</th><th>说明</th></tr></thead>";
+  const body = h("tbody");
+  if (!f.fields.length) body.appendChild(h("tr", "", `<td class="fname">原文</td><td class="mono">${esc(f.copy)}</td><td class="aux">${esc(f.summary)}</td>`));
+  for (const r of f.fields) {
+    const tr = h("tr", (r.sub ? "sub " : "") + (r.err ? "errrow" : ""));
+    const data = r.cells.length ? r.cells.map(c =>
+      c.t === "bytes" ? `<button class="bchip mono" data-b="${c.b[0]}-${c.b[1]}" title="点击定位原始字节">${c.masked ? "•• •• •• ••" : esc(hexRange(c.b))}</button>`
+      : c.t === "calc" ? `<button class="bchip ${c.kind}" data-b="${c.b ? c.b[0] + "-" + c.b[1] : ""}" title="点击定位参与计算的字节">${esc(c.s)}</button>`
+      : esc(c.s)).join(" ")
+      : `<span class="aux">（无）</span>`;
+    const kindChip = !r.bits && r.kind ? `<span class="kind">${esc(r.kind)}</span>` : "";
+    tr.innerHTML = `<td class="fname">${esc(r.name)}</td><td>${data}</td><td>${r.note || ""}${kindChip}</td>`;
+    body.appendChild(tr);
+  }
+  tb.appendChild(body);
+  tb.querySelectorAll(".bchip[data-b]").forEach(b => b.addEventListener("click", () => { if (b.dataset.b) locate(b.dataset.b); }));
+  return tb;
+}
+function hexRange(range) {
+  return state.scenario.bytes.slice(range[0], range[1]).map(x => x.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+}
+function wireXmlLocate(wrap) {
+  wrap.querySelectorAll(".xline[data-b]").forEach(l => l.addEventListener("click", () => locate(l.dataset.b)));
+}
+function locate(range) {
+  const [a, b] = range.split("-").map(Number);
+  state.pin = [a, b]; state.tab = "raw";
+  render();
+  requestAnimationFrame(() => document.querySelector(`.hb[data-i="${a}"]`)?.scrollIntoView({ block:"center" }));
+}
+function rawView(s) {
+  const wrap = h("div");
+  const grid = h("div", "hexwrap");
+  for (let i = 0; i < s.bytes.length; i += 8) {
+    const row = h("div", "hexrow");
+    row.appendChild(h("span", "hoff", i.toString(16).toUpperCase().padStart(4, "0")));
+    for (let j = i; j < Math.min(i + 8, s.bytes.length); j++) {
+      const inFrame = s.frames.some(fr => j >= fr.start && j < fr.end);
+      const pinned = state.pin && j >= state.pin[0] && j < state.pin[1];
+      const cell = h("span", "hb" + (inFrame ? " frame" : "") + (pinned ? " pin" : ""), s.bytes[j].toString(16).toUpperCase().padStart(2, "0"));
+      cell.dataset.i = j;
+      cell.title = `字节 ${j} · 点击反查所属字段`;
+      cell.addEventListener("click", () => reverseLocate(j));
+      row.appendChild(cell);
+    }
+    grid.appendChild(row);
+  }
+  wrap.appendChild(grid);
+  wrap.appendChild(h("div", "hexlegend", "灰字＝已识别帧之外的字节。点击字节反查所属字段；点击字段表或 XML 中的字节定位到这里。"));
+  return wrap;
+}
+function reverseLocate(j) {
+  const f = state.scenario.frames[state.selected];
+  if (!f) return;
+  const cand = f.fields.find(r => r.cells.some(c => c.t === "bytes" && c.b && j >= c.b[0] && j < c.b[1]));
+  if (!cand) { toast("该字节不属于当前帧中已解释的字段。", true); return; }
+  state.tab = "interp";
+  render();
+  requestAnimationFrame(() => {
+    const chip = [...document.querySelectorAll("#frameDetail .bchip")].find(c => {
+      const [a, b] = (c.dataset.b || "").split("-").map(Number); return j >= a && j < b;
+    });
+    if (chip) { chip.classList.add("pin"); chip.scrollIntoView({ block:"center" }); }
+  });
+}
+function diagView(f) {
+  const wrap = h("div");
+  const items = [...f.errors];
+  if (f.protected && state.crypto === "bad")
+    items.unshift({ level:"err", title:"完整性校验失败", detail:"认证标签与临时参数不符：密文未解密，不展示未经验证的明文。", bytes:f.start && [f.start, f.end] });
+  if (!items.length) { wrap.appendChild(h("div", "aux", "本帧没有诊断项。")); return wrap; }
+  for (const e of items) {
+    const d = h("div", `diag ${e.level === "err" ? "err" : "warn"}`,
+      `<div class="d-title">${esc(e.title)}</div><div class="d-loc">字节 ${e.bytes ? e.bytes[0] + "–" + (e.bytes[1] - 1) : "—"}</div>
+       <div>${esc(e.detail)}</div>${e.bytes ? `<div class="actions"><button class="btn small">定位字节</button></div>` : ""}`);
+    if (e.bytes) d.querySelector("button").addEventListener("click", () => locate(e.bytes.join("-")));
+    wrap.appendChild(d);
+  }
+  return wrap;
+}
+function fieldListText(f, i) {
+  const lines = [`帧 ${i + 1} · ${f.proto} · ${f.dir} · ${f.end - f.start} 字节 · ${f.summary}`];
+  for (const r of f.fields) {
+    const bytes = r.cells.filter(c => c.t === "bytes").map(c => c.masked ? "•••• ••••" : hexRange(c.b)).join("  ");
+    const calc = r.cells.filter(c => c.t === "calc").map(c => c.s).join("；");
+    lines.push(`${"  ".repeat(r.sub ? 1 : 0)}${r.name}｜${bytes || "—"}｜${String(r.note || "").replace(/<[^>]+>/g, "")}${calc ? "；" + calc : ""}`);
+  }
+  return lines.join("\n");
+}
+
+/* ---------- 受保护报文（Suite 0） ---------- */
+function renderCrypto(s) {
+  const card = $("#cryptoCard");
+  const prot = s.frames.map((f, i) => [f, i]).filter(([f]) => f.protected);
+  if (!prot.length) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  card.innerHTML = `<h2>受保护报文（Suite 0）</h2><div class="crypto-frames"></div>
+    <div class="crypto-missing"></div><div class="crypto-form"></div><div class="crypto-result"></div>
+    <p class="aux">离线校验：不建立会话、不消耗调用计数、不读取设备凭据；临时参数仅本次分析使用，不保存、不写入结果或复制内容。</p>`;
+  const list = card.querySelector(".crypto-frames");
+  for (const [f, i] of prot) {
+    const pf = f.protected;
+    const verdict = state.crypto === "ok" ? `<span class="oktext">完整性校验通过，已附加解密结构</span>`
+      : state.crypto === "bad" ? `<span class="errtext">完整性校验失败（认证标签不符）：密文未解密，不展示未经验证的明文。</span>`
+      : "未提供密钥：仅显示外层与密文";
+    list.appendChild(h("div", "cf", `<strong>帧 ${i + 1}</strong> · ${esc(f.dir)} · 安全控制 ${esc(pf.ctrlLabel)} ·
+      调用计数器 ${esc(pf.counter)} · 密文 ${pf.cipherLen} 字节 · 认证标签 12 字节 · ${verdict}`));
+  }
+  const missing = card.querySelector(".crypto-missing");
+  if (!state.crypto) missing.innerHTML = `解密需要：系统标题（发送方，16 位十六进制）、全局加密密钥与认证密钥（各 32 位十六进制）。缺少参数或校验失败时只显示外层与密文，不展示未经验证的明文。<br>原型演示测试参数：系统标题 <code>4D53542D54455354</code>、全局加密密钥 <code>00112233445566778899AABBCCDDEEFF</code>、认证密钥任意 32 位十六进制。`;
+  else missing.textContent = "";
+  const form = card.querySelector(".crypto-form");
+  if (!state.crypto) {
+    const mk = (label, ph) => { form.appendChild(h("label", "", esc(label))); const inp = h("input"); inp.type = "text"; inp.placeholder = ph; inp.spellcheck = false; form.appendChild(inp); return inp; };
+    const st = mk("系统标题（发送方）", "8 字节 · 16 位十六进制");
+    const key = mk("全局加密密钥", "16 字节 · 32 位十六进制");
+    const auth = mk("认证密钥", "16 字节 · 32 位十六进制");
+    form.appendChild(h("span"));
+    const apply = h("button", "btn primary small", "应用并验证");
+    form.appendChild(apply);
+    apply.addEventListener("click", () => {
+      const v = [st.value.trim(), key.value.trim(), auth.value.trim()];
+      for (const [val, n, name] of [[v[0], 16, "系统标题"], [v[1], 32, "全局加密密钥"], [v[2], 32, "认证密钥"]])
+        if (!/^[0-9a-fA-F]*$/.test(val) || val.length !== n) return toast(`${name}需要 ${n} 位十六进制数。`, true);
+      state.crypto = v[1].toUpperCase() === DEMO_SEC.key && v[0].toUpperCase() === DEMO_SEC.st ? "ok" : "bad";
+      if (state.crypto === "bad") toast("校验未通过：密文未解密，不展示未经验证的明文。", true);
+      render();
+    });
+  } else {
+    form.appendChild(h("span", "", state.crypto === "ok" ? `<span class="oktext">已应用临时参数（仅本次分析）。</span>` : `<span class="errtext">临时参数未通过校验。</span>`));
+    const clear = h("button", "btn small", "清除临时参数");
+    form.appendChild(clear);
+    clear.addEventListener("click", () => { state.crypto = null; render(); });
+  }
+  const res = card.querySelector(".crypto-result");
+  if (state.crypto === "bad")
+    res.innerHTML = `<div class="banner err" style="margin:0"><strong>完整性校验失败（认证标签不符）。</strong>请核对系统标题与密钥；密文未解密，不展示未经验证的明文。原型用固定测试参数模拟校验路径。</div>`;
+}
+
+/* ================= 复制与提示 ================= */
+function copyText(text, msg) {
+  const done = () => toast(msg || "已复制");
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  else fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  const t = h("textarea"); t.value = text; document.body.appendChild(t); t.select();
+  try { document.execCommand("copy"); done(); } catch { toast("剪贴板不可写。请在输入框手动复制。", true); }
+  t.remove();
+}
+let toastTimer = null;
+function toast(msg, warn) {
+  document.querySelectorAll(".toast").forEach(t => t.remove());
+  const t = h("div", "toast" + (warn ? " warn" : ""), esc(msg));
+  document.body.appendChild(t);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.remove(), warn ? 4200 : 2200);
+}
+
+/* ================= 装配 ================= */
+function renderScenarios() {
+  const wrap = $("#scenarios");
+  if (wrap.childElementCount) return;
+  for (const s of SCENARIOS) {
+    const b = h("button", "", s.label);
+    b.addEventListener("click", () => {
+      state.scenario = s;
+      $("#hex").value = s.hex;
+      $("#parserSel").value = s.parser;
+      state.parser = s.parser; state.selected = 0; state.filter = "all"; state.tab = "interp"; state.pin = null;
+      state.crypto = null; state.stale = false;
+      $("#stale").classList.add("hidden");
+      $("#staleWrap").style.opacity = 1;
+      setStatus(false);
+      render();
+    });
+    wrap.appendChild(b);
+  }
+}
+
+$("#hex").addEventListener("input", setStatus);
+$("#hex").addEventListener("keydown", e => { if (e.key === "Enter" && e.ctrlKey) doParse(); });
+$("#parseBtn").addEventListener("click", doParse);
+$("#reparseBtn").addEventListener("click", doParse);
+$("#clearBtn").addEventListener("click", () => { $("#hex").value = ""; state.scenario = null; state.crypto = null; setStatus(); render(); });
+$("#parserSel").addEventListener("change", e => {
+  state.parser = e.target.value;
+  if (state.scenario) markStale();
+  render();
+});
+document.querySelectorAll("[data-t]").forEach(b => b.addEventListener("click", () => {
+  document.documentElement.dataset.theme = b.dataset.t;
+}));
+
+function doParse() {
+  if (!state.scenario) return;
+  if ($("#hex").value !== state.scenario.hex)
+    toast("原型使用固定演示数据：以下结果对应最后载入的演示场景。");
+  state.stale = false;
+  $("#stale").classList.add("hidden");
+  $("#staleWrap").style.opacity = 1;
+  render();
+}
+
+renderScenarios();
+render();
+setStatus();
+</script>
+</body>
+</html>

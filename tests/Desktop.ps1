@@ -1,6 +1,6 @@
 # Run from the repository root with PowerShell 7 after publishing src/Desktop.
 [CmdletBinding()]
-param([string]$Publish = 'artifacts/publish', [string]$DllFixtures = 'tests/DllDebugger.Tests/bin/Release/net10.0',
+param([switch]$AnalyzerOnly, [string]$Publish = 'artifacts/publish', [string]$DllFixtures = 'tests/DllDebugger.Tests/bin/Release/net10.0',
       [string]$EchoPortFile = 'C:/Evidence/echo-port', [switch]$MeterOnly, [switch]$ModbusOnly, [switch]$DeviceRestartOnly, [switch]$DevicesOnly, [switch]$DeveloperOnly, [switch]$HandoffOnly, [switch]$NavigationOnly, [switch]$PointerOnly, [switch]$PackagesOnly, [switch]$ReportsOnly, [switch]$ThemeOnly, [switch]$AppearanceOnly, [switch]$FloatingOnly, [switch]$UxOnly, [switch]$DllOnly, [switch]$MonitorOnly, [string]$PreviousMonitorPlugin, [switch]$DependenciesOnly, [switch]$WebApiOnly)
 
 $ErrorActionPreference = 'Stop'
@@ -289,6 +289,12 @@ function Start-Desktop {
 }
 
 try {
+    if ($AnalyzerOnly) {
+        Start-Desktop
+        . "$PSScriptRoot/DesktopAnalyzer.ps1"
+        Check-Analyzer
+        return
+    }
     if ($MonitorOnly -and $PreviousMonitorPlugin) {
         $newMonitor = (Resolve-Path "$Publish/plugins/ApiMonitor/ApiMonitor.dll").Path
         if ((Get-FileHash $PreviousMonitorPlugin).Hash -eq (Get-FileHash $newMonitor).Hash) { throw 'Need two distinct monitor builds' }

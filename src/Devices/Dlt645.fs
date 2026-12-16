@@ -4,7 +4,7 @@ open System
 open MyDebugTools.Contracts
 
 module Dlt645 =
-    let private checksum (frame:byte[]) length =
+    let checksum (frame:byte[]) length =
         let mutable sum = 0uy
         for i in 0..length-1 do sum <- sum+frame[i]
         sum
@@ -15,14 +15,24 @@ module Dlt645 =
         frame[frame.Length-2] <- checksum frame (frame.Length-2)
         Some frame
 
+    let address (frame:byte[]) = frame[1..6]
+    let dataBytes (frame:byte[]) = frame[10..frame.Length-3] |> Array.map (fun b -> b-0x33uy)
+    let identifier (data:byte[]) = Array.rev data[..3] |> Convert.ToHexString
+    let frameSize (input:ReadOnlyMemory<byte>) =
+        let b = input.Span
+        if b.Length=0 then ValueNone
+        elif b[0]<>0x68uy || (b.Length>=8 && b[7]<>0x68uy) then ValueSome 0
+        elif b.Length<10 then ValueNone
+        else ValueSome (12+int b[9])
+
     let private execute (meter:MeterContext) prefixed (frame:byte[]) =
+        let target = address frame
         let address = Convert.FromHexString meter.Address |> Array.rev
-        let target = frame[1..6]
         let code = frame[8]
         let reply = response address
         let error n = reply (code ||| 0xC0uy) [|n|]
-        let data = frame[10..frame.Length-3] |> Array.map (fun b -> b-0x33uy)
-        let id () = Array.rev data[..3] |> Convert.ToHexString
+        let data = dataBytes frame
+        let id () = identifier data
         let wildcard = Array.create 6 0xAAuy
         // Only high address bytes may be omitted in a shortened read address.
         let prefix = target |> Array.takeWhile ((<>) 0xAAuy)
@@ -50,15 +60,12 @@ module Dlt645 =
         let mutable start = 0
         while start<bytes.Length && bytes[start]=0xFEuy do start <- start+1
         if start>4 then MeterFrame.Complete(start-4,fun () -> None)
-        elif start=bytes.Length then MeterFrame.Incomplete
-        elif bytes[start]<>0x68uy then MeterFrame.Unrecognized
-        elif bytes.Length-start<8 then MeterFrame.Incomplete
-        elif bytes[start+7]<>0x68uy then MeterFrame.Unrecognized
-        elif bytes.Length-start<10 then MeterFrame.Incomplete
         else
-            let length = 12+int bytes[start+9]
-            if bytes.Length-start<length then MeterFrame.Incomplete
-            else
+            match frameSize (input.Slice start) with
+            | ValueSome 0 -> MeterFrame.Unrecognized
+            | ValueNone -> MeterFrame.Incomplete
+            | ValueSome length when bytes.Length-start<length -> MeterFrame.Incomplete
+            | ValueSome length ->
                 let frame = input.Slice(start,length).ToArray()
                 if frame[length-1]<>0x16uy then MeterFrame.Unrecognized
                 elif frame[length-2]<>checksum frame (length-2) then MeterFrame.Complete(start+length,fun () -> None)

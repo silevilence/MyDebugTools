@@ -337,10 +337,10 @@ type MainWindow(theme: ThemeSettings) as window =
         let arrange width =
             let wide = width >= 740.
             cards.ColumnDefinitions <- ColumnDefinitions(if wide then "*,*,*,*" else "*")
-            cards.RowDefinitions <- RowDefinitions(if wide then "Auto" else "Auto,Auto,Auto,Auto")
+            cards.RowDefinitions <- RowDefinitions(if wide then "Auto,Auto" else "Auto,Auto,Auto,Auto,Auto")
             cards.Children |> Seq.iteri (fun index card ->
-                Grid.SetColumn(card, if wide then index else 0)
-                Grid.SetRow(card, if wide then 0 else index))
+                Grid.SetColumn(card, if wide then index%4 else 0)
+                Grid.SetRow(card, if wide then index/4 else index))
         let group icon title description entries =
             let line = Grid(RowDefinitions = RowDefinitions("Auto,*,Auto"), RowSpacing = 10.)
             let glyph = PathIcon(Data = Media.Geometry.Parse icon, Width = 22., Height = 22.)
@@ -377,6 +377,8 @@ type MainWindow(theme: ThemeSettings) as window =
             "请求", ["web.api"], "web.api", "" ]
         group "M2,3 H22 V17 H13 V20 H18 V22 H6 V20 H11 V17 H2 Z M4,5 V15 H20 V5 Z" "模拟设备" "接收通信数据，模拟设备响应。" [
             "模拟设备", ["devices"], "devices", "" ]
+        group "M2,4 H22 V6 H2 Z M2,11 H8 V13 H2 Z M11,11 H22 V13 H11 Z M2,18 H15 V20 H2 Z" "协议解析" "离线拆解十六进制报文，核对帧域与校验。" [
+            "协议解析", [AnalyzerPoint.Page], AnalyzerPoint.Page, "" ]
         arrange home.Bounds.Width
         cards.SizeChanged.Add(fun e ->
             if (e.NewSize.Width >= 740.) <> (cards.ColumnDefinitions.Count = 4) then arrange e.NewSize.Width)
@@ -494,7 +496,7 @@ type MainWindow(theme: ThemeSettings) as window =
         let relations (p: Plugin) =
             catalog.Relations p.Id |> Option.orElseWith (fun () ->
                 match p.Id with
-                | "sample.workbench" | "dll.debugger" | "devices" -> Some ([p.Id], [])
+                | "sample.workbench" | "dll.debugger" | "devices" | AnalyzerPoint.Page -> Some ([p.Id], [])
                 | id when protocols |> Array.exists (fun protocol -> protocol.Id=id) ->
                     Some ([], ["devices",p.Title+"（模拟协议）"])
                 | "sample.actions" -> Some ([], ["sample.workbench", "选中项与摘要（菜单）"])
@@ -663,6 +665,8 @@ type MainWindow(theme: ThemeSettings) as window =
         host.Add { Id = "dll.debugger"; Title = "DLL 工作台"; Core = false; Create = fun () -> DllWorkbench.plugin window host dllRequests.Publish }
         host.Add { Id = "sample.workbench"; Title = "工作台"; Core = false; Create = fun () -> Workbench() }
         host.Add { Id = "sample.actions"; Title = "工作台扩展"; Core = false; Create = fun () -> WorkbenchActions() }
+        host.Add { Id=AnalyzerPoint.Page; Title="协议解析"; Core=false
+                   Create=fun () -> MyDebugTools.Devices.Analysis.AnalyzerPlugin() }
         host.Add { Id = "devices"; Title = "模拟设备"; Core = false; Create = fun () -> MyDebugTools.Devices.Plugin() }
         for protocol in protocols do
             host.Add { Id=protocol.Id; Title=protocol.Title; Core=false

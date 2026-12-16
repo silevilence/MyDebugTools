@@ -6,6 +6,7 @@
     <Compile Include="Iec.fs" />
     <Compile Include="MeterInterop.fs" />
     <Compile Include="SetBlocks.fs" />
+    <Compile Include="Analyzer.fs" />
     <ProjectReference Include="../../samples/MeterReader/MeterReader.fsproj" />
     <ProjectReference Include="../../src/Host/Host.fsproj" />
     <ProjectReference Include="../../samples/Temperature/Temperature.fsproj" />

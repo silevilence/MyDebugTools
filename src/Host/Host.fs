@@ -30,6 +30,10 @@ type Host() =
     let tabPoints = Dictionary<string * string, DllTabPoint>()
     let tabsChanged = Event<unit>()
 
+    let parsers = ResizeArray<string * ProtocolParser>()
+    let parserPoints = Dictionary<string * string, int * (unit -> unit)>()
+    let notifyParsers () =
+        for _,changed in parserPoints.Values do changed()
     let protocols = ResizeArray<string * SimulationProtocol>()
     let meterProtocols = ResizeArray<string * MeterProtocol>()
     let meterPoints = HashSet<string * string>()
@@ -72,6 +76,11 @@ type Host() =
     ]
 
     member _.Mismatches owner = [
+        for id,p in parsers do
+            match parserPoints.TryGetValue((p.PageId,p.PointId)) with
+            | true,(version,_) when id=owner && not (compatible version p.MinVersion p.MaxVersion) ->
+                yield mismatch p.Title p.PageId p.PointId p.MinVersion p.MaxVersion version
+            | _ -> ()
         for id,p in meterProtocols do
             let key = p.PageId,p.PointId
             if id=owner && meterPoints.Contains key then
@@ -102,6 +111,9 @@ type Host() =
         for page in pages.Values do
             let description = match descriptions.TryGetValue page.Id with true, s -> s | _ -> "未声明"
             let published = [
+                for KeyValue((pageId,point),(version,_)) in parserPoints do
+                    if pageId=page.Id then
+                        yield { Id=point; Kind="parser"; Version=version; Content="ProtocolParser"; Context="ParseInput · 本次选项 → ParseStep（字段列表或 XML）" }
                 for p in points.Values do
                     if p.PageId = page.Id then
                         yield { Id = p.PointId; Kind = "menu"; Version = p.Version; Content = "MenuExtension"; Context = "Selection() 返回当前选中项字符串" }
@@ -137,6 +149,8 @@ type Host() =
             let actions = ResizeArray<MenuExtension>()
             let tabs = ResizeArray<DllTab>()
             let tabDeclarations = Dictionary<string * string, DllTabPoint>()
+            let readers = ResizeArray<ProtocolParser>()
+            let parserDeclarations = Dictionary<string * string, int * (unit -> unit)>()
             let offered = ResizeArray<SimulationProtocol>()
             let meters = ResizeArray<MeterProtocol>()
             let meterKeys = HashSet<string * string>()
@@ -175,6 +189,22 @@ type Host() =
                         member _.MenuAction action = actions.Add action
                         member _.Monitor session = monitor <- Some session
                         member _.Own resource = resources.Push resource
+                    interface IParserRegistry with
+                        member _.Publish(page,point,version,changed) =
+                            let key = page,point
+                            if parserPoints.ContainsKey key || not (parserDeclarations.TryAdd(key,(version,changed))) then
+                                invalidOp $"解析扩展点重复：{page}/{point}"
+                        member _.Register p =
+                            if String.IsNullOrWhiteSpace p.Id || parsers.Exists(fun (_,v) -> v.Id=p.Id) || readers.Exists(fun v -> v.Id=p.Id) then
+                                invalidOp $"解析器标识无效或重复：{p.Id}"
+                            readers.Add p
+                        member _.Available(page,point) =
+                            match parserPoints.TryGetValue((page,point)) with
+                            | false,_ -> [||]
+                            | true,(version,_) ->
+                                [| for owner,p in parsers do
+                                       if p.PageId=page && p.PointId=point && compatible version p.MinVersion p.MaxVersion then
+                                           yield owner,p |]
                     interface IMeterProtocolRegistry with
                         member _.Publish point =
                             publish point
@@ -204,6 +234,7 @@ type Host() =
                         member _.Describe(pageId, description) = documentation[pageId] <- description
                 }
                 let owners = Seq.append (declared |> Seq.map _.PageId) (tabDeclarations.Values |> Seq.map _.PageId)
+                let owners = Seq.append owners (parserDeclarations.Keys |> Seq.map fst)
                 for pageId in Seq.append owners (providers |> Seq.map _.PageId) do
                     if additions |> Seq.exists (fun page -> page.Id = pageId) |> not then
                         invalidOp $"扩展点缺少所属页面：{pageId}"
@@ -223,6 +254,8 @@ type Host() =
                 for tab in tabs do dllTabs.Add(id, tab)
                 for KeyValue(key, point) in tabDeclarations do tabPoints.Add(key, point)
                 for p in providers do protocolPoints.Add((p.PageId,p.PointId),(id,p))
+                for KeyValue(key,point) in parserDeclarations do parserPoints.Add(key,point)
+                for p in readers do parsers.Add(id,p)
                 meterPoints.UnionWith meterKeys
                 for p in meters do meterProtocols.Add(id,p)
                 refreshMeters()
@@ -230,6 +263,8 @@ type Host() =
                 monitor |> Option.iter (fun session -> monitors.Add(id, session))
                 resources.Push { new IDisposable with
                                     member _.Dispose() =
+                                        parsers.RemoveAll(fun (owner,_) -> owner=id) |> ignore
+                                        for key in parserDeclarations.Keys do parserPoints.Remove key |> ignore
                                         protocols.RemoveAll(fun (owner,_) -> owner=id) |> ignore
                                         meterProtocols.RemoveAll(fun (owner,_) -> owner=id) |> ignore
                                         meterPoints.ExceptWith meterKeys
@@ -247,6 +282,7 @@ type Host() =
                 relations[id] <-
                     [for page in additions -> page.Id],
                     [for p in offered -> p.PageId,p.Title + "（模拟协议）"
+                     for p in readers -> p.PageId,p.Title + "（协议解析器）"
                      for p in meters -> p.PageId,p.Title + "（电表协议）"
                      for tab in tabs -> tab.PageId, tab.Title + "（页签）"
                      for action in actions -> action.PageId, action.Title + "（菜单）"]
@@ -257,6 +293,7 @@ type Host() =
                 reraise()
             if offered.Count > 0 || meters.Count > 0 then
                 for _,point in protocolPoints.Values do point.Changed()
+            if readers.Count>0 then notifyParsers()
             if tabs.Count > 0 then tabsChanged.Trigger()
 
     member this.Add(plugin: Plugin) =
@@ -292,6 +329,7 @@ type Host() =
         if plugins |> Seq.exists (fun p -> p.Id = id && p.Core) then invalidOp "核心插件必须保持启用"
         match active.TryGetValue id with
         | true, handle ->
+            if parsers.RemoveAll(fun (owner,_) -> owner=id)>0 then notifyParsers()
             let removed = protocols.RemoveAll(fun (owner,_) -> owner=id)
             let removedMeters = meterProtocols.RemoveAll(fun (owner,_) -> owner=id)
             if removedMeters>0 then refreshMeters()

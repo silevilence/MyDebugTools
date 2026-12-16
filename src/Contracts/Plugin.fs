@@ -186,3 +186,59 @@ type IMeterProtocolRegistry =
     abstract Publish: ProtocolPoint -> unit
     abstract Register: MeterProtocol -> unit
     abstract Available: string * string -> MeterProtocol array
+
+module AnalyzerPoint =
+    [<Literal>]
+    let Page = "protocol.analyzer"
+    [<Literal>]
+    let Parsers = "parser"
+    [<Literal>]
+    let Version = 1
+
+[<RequireQualifiedAccess>]
+type ParseStatus = Success | Partial | Error | Incomplete | Unknown
+
+/// All field and diagnostic offsets are relative to the first byte of this frame.
+type ParsedField = { Name:string; Data:string; Note:string; Start:int; Length:int }
+type ParseProblem = { Message:string; At:int; Count:int }
+type ParsedFrame = {
+    Length:int
+    Status:ParseStatus
+    Direction:string
+    Summary:string
+    Fields:ParsedField list
+    Xml:string option
+    Problems:ParseProblem list
+    Sensitive:bool
+}
+
+[<RequireQualifiedAccess>]
+type ParseStep =
+    | Unknown
+    | NeedMore of reason:string
+    | Frame of ParsedFrame
+
+type ParseInput = {
+    Bytes:ReadOnlyMemory<byte>
+    Offset:int
+    Number:int
+    Cancellation:Threading.CancellationToken
+}
+type ParserOption = { OptionKey:string; Label:string; Secret:bool }
+type ProtocolParser = {
+    Id:string
+    Title:string
+    PageId:string
+    PointId:string
+    MinVersion:int
+    MaxVersion:int
+    Options:ParserOption list
+    ProducesXml:bool
+    /// Start a fresh conversation for each run. Never retain the supplied options.
+    Begin: Map<string,string> -> (ParseInput -> ParseStep)
+}
+
+type IParserRegistry =
+    abstract Publish: pageId:string * pointId:string * version:int * changed:(unit -> unit) -> unit
+    abstract Register: ProtocolParser -> unit
+    abstract Available: pageId:string * pointId:string -> (string * ProtocolParser)[]
