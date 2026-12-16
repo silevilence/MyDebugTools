@@ -337,3 +337,53 @@ let PartiallyKnownFrames () =
     let reply = "0001000100100009C401C10005000004D2"
     let ambiguous = analyze ReadIec.wrapper (get+get+reply)
     Assert.DoesNotContain("SourceFrame",xml ambiguous.Frames[2])
+
+[<Fact>]
+let LogInput () =
+    let a = sample.Replace(" ","")
+    let log = "监控 | 2026-12-16 10:05:03.123 | COM3 9600 8N1 | TX:\r\n"+sample.Replace("11 04","11\r\n04")+
+              "   校验 OK 16 字节\r\n奇怪前缀[0007]! =>"+a+" || "+a+" <---END"
+    let frames = (analyze Read645.parser log).Frames
+    Assert.Equal(3,frames.Length)
+    for f in frames do
+        Assert.Equal(a,Convert.ToHexString f.Raw)
+        Assert.Equal(ParseStatus.Success,f.Result.Status)
+    Assert.Equal(log.IndexOf("33 32"),fst(frames[0].Range 10 4))
+    Assert.Equal(log.LastIndexOf(a),fst(frames[2].Range 0 16))
+    let h = link getB
+    let punctuated = h |> Seq.chunkBySize 2 |> Seq.map (fun pair -> "0x"+String pair) |> String.concat ", "
+    let hdlc = "foo [172.31.0.1:4059 -> 10.1.0.5:6001] RX <"+punctuated+"> trailing 7E 01 02"
+    Assert.Equal(h,Convert.ToHexString (single ReadIec.hdlc hdlc).Raw)
+    let w = wrap getB
+    let entry:MyDebugTools.Devices.Entry =
+        {Time=DateTimeOffset.Now;Kind="接收";Peer="127.0.0.1:4296";Bytes=Convert.FromHexString w}
+    let text = entry.Format(false)+"\n~ 00:01:12.000 [id=0x11] 00 01 00 00 EE 00 FF FF | "+w+" //OK"
+    let result = analyze ReadIec.wrapper text
+    Assert.Equal(2,result.Frames.Length)
+    for frame in result.Frames do Assert.Contains("GetRequestNormal",xml frame)
+    let corrupted = "TX: "+sample.Replace("32","G1")
+    Assert.Empty((analyze Read645.parser corrupted).Frames)
+    let bad = single Read645.parser ("--> "+sample.Replace("D1","D0")+" <--")
+    Assert.Equal(ParseStatus.Error,bad.Result.Status)
+
+[<Fact>]
+let LogFormats () =
+    let h = link getB
+    let spaced = Analysis.hex (Convert.FromHexString h)
+    let dumps =
+        [ "0000: "+spaced[..23]+"\n0008: "+spaced[24..]
+          "任意字段=ab; data"+h+"end"
+          "👀 packet("+spaced.Replace(" ","-")+") | 123.45"
+          "{ \"data\": \"\\x"+spaced.Replace(" ","\\x")+"\" }"
+          "TX ["+h[..17]+"\r\n"+h[18..]+"]" ]
+    for dump in dumps do
+        let result = analyze ReadIec.hdlc dump
+        Assert.True((result.Frames.Length=1),dump)
+        Assert.Equal(h,Convert.ToHexString result.Frames[0].Raw)
+    let run mode = Analysis.runWith mode Read645.parser Map.empty CancellationToken.None ("RX COM8 "+sample)
+    Assert.Equal(0,(run InputMode.Hex).Error.Value |> fst)
+    for rule in ["(";"";"no match";"(?<data>RX COM8)"] do
+        Assert.True((run (InputMode.Pattern rule)).Error.IsSome)
+    let capture = (run (InputMode.Pattern "COM8 (.+)")).Frames |> Array.exactlyOne
+    Assert.Equal(8,fst (capture.Range 0 1))
+    Assert.Contains("COM8",capture.Log.Value)

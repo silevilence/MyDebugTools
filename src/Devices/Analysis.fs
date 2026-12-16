@@ -6,6 +6,7 @@ open MyDebugTools.Contracts
 type LocatedFrame = {
     Number:int
     Offset:int
+    Log:string option
     Raw:byte[]
     Result:ParsedFrame
     Range:int -> int -> int * int
@@ -28,19 +29,7 @@ module Analysis =
         {Length=length;Status=status;Summary=message;Direction="方向未知";Fields=[];Xml=None
          Problems=[{At=0;Count=length;Message=message}];Sensitive=true}
 
-    let scan (text:string) =
-        let positions = ResizeArray<int>()
-        let mutable i = 0
-        let mutable error = None
-        while i<text.Length && error.IsNone do
-            if Char.IsWhiteSpace text[i] then i <- i+1
-            elif not (Char.IsAsciiHexDigit text[i]) then error <- Some(i,$"第 {i+1} 个字符非法")
-            elif i+1=text.Length || Char.IsWhiteSpace text[i+1] then error <- Some(i,$"第 {i+1} 个字符只有半个字节")
-            elif not (Char.IsAsciiHexDigit text[i+1]) then error <- Some(i+1,$"第 {i+2} 个字符非法")
-            else
-                positions.Add i
-                i <- i+2
-        positions.ToArray(),error
+    let scan = LogInput.strict
 
     let private validate (parser:ProtocolParser) (input:ParseInput) step =
         let remaining = input.Bytes.Length-input.Offset
@@ -60,20 +49,26 @@ module Analysis =
                 with :? Xml.XmlException -> invalid "无效 XML"
         | _ -> step
 
-    let run (parser:ProtocolParser) options (cancellation:Threading.CancellationToken) (text:string) =
+    let runWith mode (parser:ProtocolParser) options (cancellation:Threading.CancellationToken) (text:string) =
         cancellation.ThrowIfCancellationRequested()
-        let positions,error = scan text
         let frames = ResizeArray<LocatedFrame>()
-        let mutable problem = error
-        if error.IsNone && positions.Length=0 then problem <- Some(0,"请输入十六进制报文")
-        if problem.IsNone then
-            let bytes = Array.zeroCreate<byte> positions.Length
-            positions |> Array.iteri (fun i p -> bytes[i] <- Byte.Parse(text.AsSpan(p,2),Globalization.NumberStyles.HexNumber))
+        let allowed = parser.Options |> List.map _.OptionKey |> Set.ofList
+        let settings = options |> Map.filter (fun key _ -> allowed.Contains key)
+        let sessions = Collections.Generic.Dictionary<string,Lazy<ParseInput -> ParseStep>>()
+        let mutable total = 0
+        let read (packet:LogInput.Packet) =
+            let positions = packet.Positions
+            let bytes = LogInput.bytes text positions
+            let log = packet.Origin |> Option.map (fun o ->
+                if o.Info="" then $"行 {o.Line}" else $"行 {o.Line} · {o.Info}")
+            let channel =
+                if parser.Id="iec46" || parser.Id="iec47" then packet.Origin |> Option.map _.Channel |> Option.defaultValue ""
+                else ""
+            if not (sessions.ContainsKey channel) then sessions[channel] <- lazy (parser.Begin settings)
+            let beginRun = sessions[channel]
             let add offset (result:ParsedFrame) =
                 let range start count = positions[offset+start],positions[offset+start+count-1]+2
-                frames.Add {Number=frames.Count+1;Offset=offset;Raw=bytes[offset..offset+result.Length-1];Result=result;Range=range}
-            let allowed = parser.Options |> List.map _.OptionKey |> Set.ofList
-            let beginRun = lazy (parser.Begin (options |> Map.filter (fun key _ -> allowed.Contains key)))
+                frames.Add {Number=frames.Count+1;Offset=total+offset;Log=log;Raw=bytes[offset..offset+result.Length-1];Result=result;Range=range}
             let parse input =
                 try beginRun.Value input |> validate parser input
                 with
@@ -98,4 +93,11 @@ module Analysis =
                     i <- i+result.Length
                     first <- i
             noise()
-        {Frames=frames.ToArray();Error=problem}
+            total <- total+bytes.Length
+        match LogInput.extract mode parser.Id cancellation text with
+        | Error e -> {Frames=[||];Error=Some e}
+        | Ok packets ->
+            for packet in packets do read packet
+            {Frames=frames.ToArray();Error=None}
+
+    let run parser options token text = runWith InputMode.Auto parser options token text

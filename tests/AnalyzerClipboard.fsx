@@ -57,6 +57,18 @@ let check () =
         click title
         clipboard.TryGetTextAsync().GetAwaiter().GetResult()
     let a = "68 39 02 50 79 08 13 68 11 04 33 32 35 33 D1 16"
+    let mode = descendants() |> controls<ComboBox> |> Seq.item 1
+    editor.Text <- "2026-12-16 [TX] COM12 9600 8N1 → "+a+" ; 16 Bytes"
+    click "解析"
+    if copy "复制原文"<>a then failwith "复制的帧混入日志"
+    mode.SelectedIndex <- 2
+    let rule = descendants() |> controls<TextBox> |> Seq.item 1
+    rule.Text <- @"正文=(?<data>[0-9A-F ]+)"
+    editor.Text <- "忽略="+a+" 正文="+a
+    click "解析"
+    click "全部 1"
+    if copy "复制原文"<>a then failwith "自定义提取失败"
+    mode.SelectedIndex <- 1
     editor.Text <- a.Replace("D1","D0")+a
     click "解析"
     click "成功 1"
@@ -67,6 +79,7 @@ let check () =
     if not ((copy "复制字段列表").Contains("••")) then failwith "口令未遮挡"
     if not (String.IsNullOrEmpty(copy "复制原文")) then failwith "缺少复制确认"
     click "确认复制敏感原文"
+    mode.SelectedIndex <- 0
     for index,frame,name in [1,"7EA0190321326FD8E6E600C001C1000100002A0000FF020012807E","HDLC"
                              2,"000100100001000DC001C1000100002A0000FF0200","Wrapper"] do
         picker.SelectedIndex <- index

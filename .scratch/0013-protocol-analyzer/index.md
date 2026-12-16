@@ -12,6 +12,8 @@
 - [x] 3. 复用 [0012](../0012-iec62056-meter/spec.md) 的 HDLC、Wrapper 和公共应用层，逐帧输出 XML。
 - [x] 4. 通过有版本的协议解析扩展点接入第三方协议。
 - [x] 5. 验证与模拟电表解码一致，且离线分析不产生副作用。
+- [x] 6. [11 日志提帧](issues/11-log-input.md) 已通过三种协议、原文定位、规则与隔离剪贴板检查。
+- [ ] 7. [12 重组报文视图](issues/12-reassembled.md) 正在实现。
 
 ## 实现任务
 
@@ -29,6 +31,8 @@
 | [x] [08 解析 SET、ACTION 及错误应答并验证不会改表](issues/08-set-action.md) | [06](issues/06-hdlc-xml.md)、[0012/07](../0012-iec62056-meter/issues/07-register-actions.md)、[0012/08](../0012-iec62056-meter/issues/08-meter-clock.md) | 2、3、5、6、8 |
 | [x] [09 解析 LLS、HLS 认证交互和加密帧的可见字段](issues/09-authentication.md) | [06](issues/06-hdlc-xml.md)、[0012/10](../0012-iec62056-meter/issues/10-hls-gmac.md) | 2、5–8 |
 | [x] [10 用临时测试密钥验证并解读 Suite 0 加密报文](issues/10-suite0-decode.md) | [08](issues/08-set-action.md)、[09](issues/09-authentication.md)、[0012/11](../0012-iec62056-meter/issues/11-suite0.md) | 2、5–8 |
+| [x] [11 从任意格式的通信日志中按协议自动提取报文](issues/11-log-input.md) | 02、05、06 | 追加需求 6 |
+| [12 独立查看重组报文并反查来源帧](issues/12-reassembled.md) | 07、08、11 | 追加需求 7 |
 
 ## 验收清单
 

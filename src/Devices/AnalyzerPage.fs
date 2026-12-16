@@ -47,12 +47,27 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
     let picker = ComboBox(MinWidth=235.) |> named "解析协议"
     let input =
         TextBox(AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=96.,FontFamily=mono,
-                PlaceholderText="粘贴一帧或连续多帧十六进制报文") |> named "十六进制报文"
-    let count = label "0 字节 · 支持空格、制表符与换行"
+                PlaceholderText="粘贴十六进制报文或通信日志，自动忽略帧外文字") |> named "十六进制报文"
+    let mode = ComboBox(ItemsSource=[|"自动提帧";"纯十六进制";"自定义规则"|],SelectedIndex=0) |> named "输入模式"
+    let pattern = TextBox(IsVisible=false,FontFamily=mono,PlaceholderText= @"正则表达式，例如 payload=(?<data>[0-9A-Fa-f ]+)") |> named "提取规则"
+    let inputMode () =
+        match mode.SelectedIndex with
+        | 1 -> InputMode.Hex
+        | 2 -> InputMode.Pattern (string pattern.Text)
+        | _ -> InputMode.Auto
+    let count = label "支持通信日志和十六进制报文"
+    let updateCount () =
+        let bytes,error = Analysis.scan (string input.Text)
+        count.Text <-
+            match inputMode(),error with
+            | InputMode.Pattern _,_ -> "按正则表达式提取"
+            | InputMode.Auto,Some _ -> "解析时自动提取完整帧"
+            | _,Some (_,why) -> $"{bytes.Length} 字节 · {why}"
+            | _ -> $"{bytes.Length} 字节"
     let notice = label ""
     let empty = stack [
-        WorkspaceUi.section "粘贴十六进制报文，选择协议后解析"
-        label "可一次粘贴多帧。按协议边界拆分，保留重复帧与原有顺序。"
+        WorkspaceUi.section "粘贴通信日志或报文，选择协议后解析"
+        label "内置协议自动识别帧边界，忽略时间戳、串口参数和收发标记。"
         label "645 显示字段列表，46 和 47 逐帧输出 XML。点击字段可定位到原始字节。" ]
     let body = StackPanel(Spacing=8.)
     let directory = StackPanel(Spacing=6.)
@@ -90,6 +105,7 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
     let showOptions () =
         invalidate()
         clear()
+        updateCount()
         optionPanel.Children.Clear()
         edits <- [
             for parser in selected() |> Option.toList do
@@ -196,6 +212,7 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
         stack [
             WorkspaceUi.section $"帧 {frame.Number} · {protocol} · {r.Direction}"
             label $"偏移 {frame.Offset}–{frame.Offset+r.Length-1} · {r.Length} 字节 · {r.Summary}"
+            for origin in Option.toList frame.Log do label origin
             actions
             tabs
             content ]
@@ -207,6 +224,8 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
             input.SelectionEnd <- min (at+1) (string input.Text).Length
         let frames = report.Frames
         if frames.Length>0 then
+            let total = frames |> Array.sumBy _.Result.Length
+            count.Text <- $"{frames.Length} 帧 · {total} 字节"
             let filters = WrapPanel()
             let list = ListBox(MaxHeight=480.,VerticalAlignment=VerticalAlignment.Top) |> named "帧列表"
             let right = ContentControl(HorizontalContentAlignment=HorizontalAlignment.Stretch)
@@ -258,7 +277,8 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
             let text = string input.Text
             let options = edits |> List.map (fun (key,box) -> key,string box.Text) |> Map.ofList
             let token = c.Token
-            let work = Task.Run(fun () -> Analysis.run parser options token text)
+            let source = inputMode()
+            let work = Task.Run(fun () -> Analysis.runWith source parser options token text)
             workers.Add work
             task {
                 try
@@ -279,7 +299,10 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
             invalidate()
             clear())
         let controls = WorkspaceUi.commandLine (row [reset;count]) (row [label "Ctrl+Enter";run])
-        let card = stack [row [label "解析协议";picker];input;optionsView;controls]
+        let pickers = WrapPanel()
+        pickers.Children.Add(row [label "解析协议";picker])
+        pickers.Children.Add(row [label "输入模式";mode])
+        let card = stack [pickers;input;pattern;optionsView;controls]
         let page = stack [
             row [WorkspaceUi.title "协议解析";label "离线解析 · 不连接设备"]
             WorkspaceUi.surface card
@@ -294,9 +317,14 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
                 if edits |> List.exists (fun (_,box) -> box.PasswordChar='●' && not (String.IsNullOrEmpty box.Text)) then
                     for _,box in edits do box.Text <- ""
                     clear()
-                let bytes,error = Analysis.scan (string input.Text)
-                let hint = error |> Option.map snd |> Option.defaultValue "支持空格、制表符与换行"
-                count.Text <- $"{bytes.Length} 字节 · {hint}")
+                updateCount())
+        mode.SelectionChanged.Add(fun _ ->
+            pattern.IsVisible <- mode.SelectedIndex=2
+            invalidate()
+            clear()
+            updateCount())
+        pattern.PropertyChanged.Add(fun e ->
+            if e.Property=TextBox.TextProperty then invalidate(); clear(); updateCount())
         input.AddHandler(InputElement.KeyDownEvent,(fun _ e ->
             if e.Key=Key.Enter && e.KeyModifiers=KeyModifiers.Control then e.Handled <- true; parse()),
             Interactivity.RoutingStrategies.Tunnel)

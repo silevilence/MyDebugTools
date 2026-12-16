@@ -23,6 +23,7 @@
     <Compile Include="Dlms.fs" />
     <Compile Include="Dlt645.fs" />
     <Compile Include="Ui.fs" />
+    <Compile Include="LogInput.fs" />
     <Compile Include="Analysis.fs" />
     <Compile Include="Read645.fs" />
     <Compile Include="ApplicationXml.fs" />
