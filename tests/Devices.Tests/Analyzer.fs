@@ -196,3 +196,25 @@ let Reassembly () =
     for token in ["Reassembled";"Array";"Structure";"0100010800FF"] do Assert.Contains(token,doc)
     for incomplete in [packets[1..];Array.append [|packets[0]|] packets] do
         Assert.DoesNotContain("Reassembled",(blocks incomplete).Result.Xml.Value)
+
+let modes = [ReadIec.wrapper,wrap;ReadIec.hdlc,link]
+[<Fact>]
+let Changes () =
+    let m = SetTests.meterFor MeterInterop.writableMeter
+    let original = m.Export(),m.Clock,m.Diagnostic
+    for parser,pack in modes do
+        let view p = single parser (pack p) |> xml
+        for p,token in [MeterInterop.set,"12.35";MeterInterop.reset,"清零"
+                        "C101C100010100630100FF020009020ABC","0ABC"
+                        "C101C100080000010000FF0200090C07EA0C10030D0A0000800000","2026-12-16"
+                        "C301C100080000010000FF060110FF88","-120"
+                        "C301C100080000010000FF0601100078","120"
+                        "C301C100010100630100FF0701050000002A",">42<"
+                        "C701C100010009020ABC","0ABC";"C501C103","拒绝访问"
+                        "C701C10400","对象或方法";"C501C100","成功"] do
+            Assert.Contains(token,view p)
+            Assert.Contains(token,view p)
+        Assert.DoesNotContain("Target",view "C501C100")
+        let frames = (analyze parser (pack SetTests.first+pack SetTests.more+pack SetTests.last)).Frames
+        Assert.Contains("1235",xml frames[2])
+    Assert.True((original = (m.Export(),m.Clock,m.Diagnostic)))

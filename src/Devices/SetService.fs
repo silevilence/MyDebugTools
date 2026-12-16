@@ -28,6 +28,16 @@ module internal AttributeRequest =
         | 130uy when offset+2<data.Length -> u16 data (offset+1),offset+3
         | _ -> raise Malformed
 
+    let blockHeader (data:byte[]) offset =
+        if offset+5>data.Length then raise Malformed
+        let flag = data[offset]
+        if flag<>0uy && flag<>1uy && flag<>255uy then raise Malformed
+        flag<>0uy,Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,offset+1))
+
+    let embeddedList (request:byte[]) =
+        request[1]=4uy && request.Length>=9 &&
+        (request[3]=0uy || (request[3]=1uy && u16 request 4=0))
+
     let descriptors isList (data:byte[]) offset =
         let count,start = if isList then length data offset else 1,offset
         let finish = start+count*10
@@ -109,7 +119,7 @@ type internal SetService(meter:Meter,status:string -> unit) =
 
     let receive level maxItems (state:Transfer) (request:byte[]) offset =
         if offset+6>request.Length then raise Malformed
-        let number = Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(request,offset+1))
+        let final,number = blockHeader request offset
         let count,start = length request (offset+5)
         let ack () =
             status $"SET 已收到第 {number} 块，等待下一块，尚未写入"
@@ -122,8 +132,7 @@ type internal SetService(meter:Meter,status:string -> unit) =
             | _ -> result state.Invoke false (Some number) [|code|]
         if request=state.LastRequest then ack()
         elif number<>state.LastNumber+1 then reject 19uy
-        elif count=0 || start+count<>request.Length ||
-             (request[offset]<>0uy && request[offset]<>1uy && request[offset]<>255uy) then raise Malformed
+        elif count=0 || start+count<>request.Length then raise Malformed
         else
             // Each field holds at most 188 bytes plus octet-string tag and length.
             let limit =
@@ -136,7 +145,7 @@ type internal SetService(meter:Meter,status:string -> unit) =
                 reject 17uy
             else
                 state.Payload.AddRange(request[start..])
-                if request[offset]=0uy then
+                if not final then
                     state.LastNumber <- number
                     state.LastRequest <- request
                     pending <- Some state
@@ -167,9 +176,7 @@ type internal SetService(meter:Meter,status:string -> unit) =
         try
             // Gurux.DLMS 9.0.2612.1401 WriteList wraps the entire list in C1 04
             // blocks. A zero item count or class 0 cannot be a valid normal list.
-            let embedded =
-                kind=4uy && request.Length>=9 &&
-                (request[3]=0uy || (request[3]=1uy && u16 request 4=0))
+            let embedded = embeddedList request
             let isList = kind=4uy || kind=5uy
             let blocked = kind=2uy || kind=3uy || kind=5uy || embedded
             if (blocked && not blockEnabled) || (isList && not listEnabled) then

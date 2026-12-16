@@ -116,36 +116,88 @@ module internal ApplicationXml =
             field parent name (offset+data.Length-bytes.Length+i) (start-i+b.Length) v
             i <- start+b.Length
 
+    let outcome parent offset (data:byte[]) pos =
+        let code = data[pos]
+        let meaning =
+            match code with
+            | 0uy -> "成功"
+            | 3uy -> "拒绝访问"
+            | 4uy -> "对象或方法不存在"
+            | 12uy -> "参数类型或格式错误"
+            | 19uy -> "块号错误"
+            | _ -> "服务错误"
+        attr (child parent "Result" (offset+pos) 1 code) "Meaning" meaning
+
+    let explainValue parent offset (data:byte[]) pos (a:AttributeRequest.Attribute) =
+        let finish = value 0 parent offset data pos
+        if a.Index=2 then
+            let encoded = data[pos..finish-1]
+            let mapping = Obis.common |> Array.tryFind (fun m -> m.Ln=a.Name && m.Class=a.Class)
+            match mapping with
+            | Some m when m.Class=8 ->
+                let dt = MeterClock.decode encoded
+                field parent "DateTime" (offset+pos) encoded.Length (dt.ToString("yyyy-MM-dd HH:mm:ss"))
+            | Some m when m.Class=3 && (data[pos]=5uy || data[pos]=6uy) ->
+                let decoded = Cosem.decode m encoded
+                let derived = child parent "DerivedValue" (offset+pos) encoded.Length decoded
+                attr derived "Source" ("0012 · "+m.Label)
+            | _ -> ()
+        finish
+
+    let action parent offset (data:byte[]) =
+        require data 3 10
+        let cls,ln,methodId = u16 data 3,Cosem.ln data[5..10],int data[11]
+        field parent "ClassId" (offset+3) 2 cls
+        let name = child parent "LogicalName" (offset+5) 6 ln
+        attr name "OBIS" ln
+        let methodNode = child parent "MethodId" (offset+11) 1 methodId
+        if (cls=3 && methodId=1) || (cls=8 && methodId=6) then
+            attr methodNode "Meaning" (Obis.standard cls ln methodId).Label
+        match data[12] with
+        | 0uy -> exact data 13
+        | 1uy -> exact data (value 0 parent offset data 13)
+        | _ -> invalidOp "方法参数标志错误"
+        $"{cls}/{ln}/{methodId}"
+
+    let setValues x offset (data:byte[]) pos (items:AttributeRequest.Attribute[]) listed =
+        let count,start = if listed then AttributeRequest.length data pos else 1,pos
+        check (count=items.Length) "写入值和目标数量不一致"
+        let mutable next = start
+        for a in items do next <- explainValue x offset data next a
+        exact data next
+
     let services =
         Map.ofList [0x60uy,"AARQ";0x61uy,"AARE";0x62uy,"RLRQ";0x63uy,"RLRE"
+                    0xC1uy,"SetRequest";0xC5uy,"SetResponse";0xC3uy,"ActionRequest";0xC7uy,"ActionResponse"
                     0xC0uy,"GetRequest";0xC4uy,"GetResponse";0xD8uy,"ExceptionResponse"]
 
     type Conversation() =
         let mutable pending = Map.empty<int*int*byte*byte,(int*string) option>
         let mutable blocks = Map.empty<int*int*byte*byte,ResizeArray<int*byte[]>>
+        let mutable writeTargets = Map.empty<int*int*byte*byte,AttributeRequest.Attribute[]*bool>
         member _.Reset() =
+            writeTargets <- Map.empty
             pending <- Map.empty
             blocks <- Map.empty
-        member private _.ReadBlock (x:XElement) number src dst offset (data:byte[]) =
+        member private _.ReadBlock (x:XElement) number src dst offset (data:byte[]) pos =
             let id = src,dst,data[0],data[2]
-            require data 3 6
-            let n = Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,4))
-            let final = data[3]<>0uy
-            check (List.contains data[3] [0uy;1uy;255uy]) "结束标志无效"
-            field x "LastBlock" (offset+3) 1 final
-            field x "BlockNumber" (offset+4) 4 n
-            if data[8]=1uy then
+            let final,n = AttributeRequest.blockHeader data pos
+            let get = data[0]=0xC4uy
+            field x "LastBlock" (offset+pos) 1 final
+            field x "BlockNumber" (offset+pos+1) 4 n
+            if get && data[8]=1uy then
                 blocks <- blocks.Remove id
                 exact data 10
                 field x "DataAccessError" (offset+9) 1 data[9]
             else
-                check (data[8]=0uy) "分块选择无效"
-                let count,start = AttributeRequest.length data 9
+                if get then check (data[8]=0uy) "分块选择无效"
+                let count,start = AttributeRequest.length data (if get then 9 else pos+5)
                 exact data (start+count)
                 let part = data[start..]
                 field x "RawBlock" (offset+start) count (Convert.ToHexString part)
                 let parts = Map.tryFind id blocks |> Option.defaultWith ResizeArray
-                if n<>parts.Count+1 || count=0 || Map.tryFind (dst,src,0xC0uy,data[2]) pending=Some None then
+                if n<>parts.Count+1 || count=0 || (get && Map.tryFind (dst,src,0xC0uy,data[2]) pending=Some None) ||
+                   (not get && not (writeTargets.ContainsKey id)) then
                     blocks <- blocks.Remove id
                     attr x "Incomplete" "缺块、重复、乱序或调用不明确"
                 else
@@ -158,7 +210,17 @@ module internal ApplicationXml =
                         let full = parts |> Seq.map snd |> Array.concat
                         let assembled = node "Reassembled"
                         attr assembled "SourceFrames" (parts |> Seq.map (fst >> string) |> String.concat ",")
-                        exact full (value 0 assembled Int32.MinValue full 0)
+                        if get then
+                            exact full (value 0 assembled Int32.MinValue full 0)
+                            pending <- pending.Remove((dst,src,0xC0uy,data[2]))
+                        else
+                            let items,listed = writeTargets[id]
+                            writeTargets <- writeTargets.Remove id
+                            if items.Length=0 then
+                                let targets,finish = AttributeRequest.descriptors true full 0
+                                for i,a in Array.indexed targets do descriptor assembled Int32.MinValue full (finish-(targets.Length-i)*10) a
+                                setValues assembled Int32.MinValue full finish targets true
+                            else setValues assembled Int32.MinValue full 0 items listed
                         x.Add assembled
         member this.Decode number src dst offset (data:byte[]) =
             let tag = data[0]
@@ -169,6 +231,12 @@ module internal ApplicationXml =
                     | 1uy -> name+"Normal"
                     | 2uy -> if tag=0xC0uy then "GetRequestNext" else "GetResponseWithDataBlock"
                     | 3uy -> name+"WithList"
+                    | _ -> invalidOp $"未知 {name} 类型"
+                elif tag=0xC1uy || tag=0xC5uy || tag=0xC3uy || tag=0xC7uy then
+                    match data[1] with
+                    | 1uy -> name+"Normal"
+                    | 2uy | 3uy when tag=0xC1uy || tag=0xC5uy -> name+"Block"+string data[1]
+                    | 4uy | 5uy when tag=0xC1uy || tag=0xC5uy -> name+"List"+string data[1]
                     | _ -> invalidOp $"未知 {name} 类型"
                 else name
             let x = span (node kind) offset data.Length
@@ -183,33 +251,62 @@ module internal ApplicationXml =
                 exact data 3
                 field x "StateError" (offset+1) 1 data[1]
                 field x "ServiceError" (offset+2) 1 data[2]
-            | 0xC0uy | 0xC4uy ->
+            | 0xC0uy | 0xC4uy | 0xC1uy | 0xC5uy | 0xC3uy | 0xC7uy ->
                 let invoke = data[2]
                 field x "InvokeIdAndPriority" (offset+2) 1 (hexByte invoke)
-                let listed = data[1]=3uy
-                if data[1]=2uy then
+                let key = src,dst,tag,invoke
+                let remember target =
+                    pending <- Map.add key (if pending.ContainsKey key then None else Some(number,target)) pending
+                let pair () =
+                    let request = dst,src,tag-4uy,invoke
+                    match Map.tryFind request pending with
+                    | Some(Some(n,target)) -> attr x "SourceFrame" n; attr x "Target" target
+                    | _ -> ()
+                    pending <- Map.remove request pending
+                let listed = if tag=0xC1uy || tag=0xC5uy then data[1]>=4uy else data[1]=3uy
+                if tag=0xC3uy then
+                    remember (action x offset data)
+                elif tag=0xC7uy then
+                    outcome x offset data 3
+                    match data[4] with
+                    | 0uy -> exact data 5
+                    | 1uy -> exact data (result x offset data 5)
+                    | _ -> invalidOp "方法返回参数标志错误"
+                    pair()
+                elif tag=0xC5uy then
+                    let count,start = if listed then AttributeRequest.length data 3 else (if data[1]=2uy then 0 else 1),3
+                    for i in start..start+count-1 do outcome x offset data i
+                    let next = start+count
+                    if data[1]>=2uy && data[1]<=4uy then
+                        exact data (next+4)
+                        field x "BlockNumber" (offset+next) 4 (Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,next)))
+                    else exact data next
+                    if data[1]<>2uy then pair()
+                elif tag=0xC1uy && (data[1]=3uy || AttributeRequest.embeddedList data) then
+                    if data[1]=4uy && data[4..7]=intBytes 1 then writeTargets <- writeTargets.Add(key,([||],true))
+                    this.ReadBlock x number src dst offset data 3
+                elif tag<>0xC1uy && data[1]=2uy then
                     if tag=0xC0uy then
                         exact data 7
                         field x "BlockNumber" (offset+3) 4 (Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,3)))
-                    else this.ReadBlock x number src dst offset data
-                elif tag=0xC0uy then
-                    blocks <- blocks.Remove((dst,src,0xC4uy,invoke))
+                    else this.ReadBlock x number src dst offset data 3
+                elif tag=0xC0uy || tag=0xC1uy then
+                    if tag=0xC0uy then blocks <- blocks.Remove((dst,src,0xC4uy,invoke))
                     let items,finish = AttributeRequest.descriptors listed data 3
-                    exact data finish
                     for i,a in Array.indexed items do descriptor x offset data (finish-(items.Length-i)*10) a
-                    let key = src,dst,tag,invoke
                     let target = items |> Array.map (fun a -> $"{a.Class}/{a.Name}/{a.Index}") |> String.concat ", "
-                    pending <- Map.add key (if pending.ContainsKey key then None else Some(number,target)) pending
+                    if tag=0xC0uy then exact data finish
+                    elif data[1]=2uy || data[1]=5uy then
+                        writeTargets <- writeTargets.Add(key,(items,listed))
+                        this.ReadBlock x number src dst offset data finish
+                    else setValues x offset data finish items listed
+                    remember target
                 else
                     let count,start = if listed then AttributeRequest.length data 3 else 1,3
                     let mutable next = start
                     for _ in 1..count do next <- result x offset data next
                     exact data next
-                    let key = dst,src,tag-4uy,invoke
-                    match Map.tryFind key pending with
-                    | Some(Some(n,target)) -> attr x "SourceFrame" n; attr x "Target" target
-                    | _ -> ()
-                    pending <- Map.remove key pending
+                    pair()
             | _ -> attr x "Raw" (Convert.ToHexString data)
             x,direction
 
