@@ -122,7 +122,44 @@ module internal ApplicationXml =
 
     type Conversation() =
         let mutable pending = Map.empty<int*int*byte*byte,(int*string) option>
-        member _.Reset() = pending <- Map.empty
+        let mutable blocks = Map.empty<int*int*byte*byte,ResizeArray<int*byte[]>>
+        member _.Reset() =
+            pending <- Map.empty
+            blocks <- Map.empty
+        member private _.ReadBlock (x:XElement) number src dst offset (data:byte[]) =
+            let id = src,dst,data[0],data[2]
+            require data 3 6
+            let n = Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,4))
+            let final = data[3]<>0uy
+            check (List.contains data[3] [0uy;1uy;255uy]) "结束标志无效"
+            field x "LastBlock" (offset+3) 1 final
+            field x "BlockNumber" (offset+4) 4 n
+            if data[8]=1uy then
+                blocks <- blocks.Remove id
+                exact data 10
+                field x "DataAccessError" (offset+9) 1 data[9]
+            else
+                check (data[8]=0uy) "分块选择无效"
+                let count,start = AttributeRequest.length data 9
+                exact data (start+count)
+                let part = data[start..]
+                field x "RawBlock" (offset+start) count (Convert.ToHexString part)
+                let parts = Map.tryFind id blocks |> Option.defaultWith ResizeArray
+                if n<>parts.Count+1 || count=0 || Map.tryFind (dst,src,0xC0uy,data[2]) pending=Some None then
+                    blocks <- blocks.Remove id
+                    attr x "Incomplete" "缺块、重复、乱序或调用不明确"
+                else
+                    parts.Add(number,part)
+                    if not final then
+                        blocks <- blocks.Add(id,parts)
+                        attr x "Incomplete" "等待后续应用块"
+                    else
+                        blocks <- blocks.Remove id
+                        let full = parts |> Seq.map snd |> Array.concat
+                        let assembled = node "Reassembled"
+                        attr assembled "SourceFrames" (parts |> Seq.map (fst >> string) |> String.concat ",")
+                        exact full (value 0 assembled Int32.MinValue full 0)
+                        x.Add assembled
         member this.Decode number src dst offset (data:byte[]) =
             let tag = data[0]
             let name = services |> Map.tryFind tag |> Option.defaultValue "Unknown"
@@ -130,6 +167,7 @@ module internal ApplicationXml =
                 if tag=0xC0uy || tag=0xC4uy then
                     match data[1] with
                     | 1uy -> name+"Normal"
+                    | 2uy -> if tag=0xC0uy then "GetRequestNext" else "GetResponseWithDataBlock"
                     | 3uy -> name+"WithList"
                     | _ -> invalidOp $"未知 {name} 类型"
                 else name
@@ -149,7 +187,13 @@ module internal ApplicationXml =
                 let invoke = data[2]
                 field x "InvokeIdAndPriority" (offset+2) 1 (hexByte invoke)
                 let listed = data[1]=3uy
-                if tag=0xC0uy then
+                if data[1]=2uy then
+                    if tag=0xC0uy then
+                        exact data 7
+                        field x "BlockNumber" (offset+3) 4 (Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(data,3)))
+                    else this.ReadBlock x number src dst offset data
+                elif tag=0xC0uy then
+                    blocks <- blocks.Remove((dst,src,0xC4uy,invoke))
                     let items,finish = AttributeRequest.descriptors listed data 3
                     exact data finish
                     for i,a in Array.indexed items do descriptor x offset data (finish-(items.Length-i)*10) a
@@ -198,6 +242,8 @@ module internal ApplicationXml =
                 direction <- dir
                 summary <- app.Name.LocalName
                 payload.Add app
+                let incomplete = app.Attribute(XName.Get "Incomplete")
+                if not (isNull incomplete) then this.Issue ParseStatus.Partial pos data.Length incomplete.Value
                 if summary="Unknown" then this.Issue ParseStatus.Partial pos data.Length $"未知应用服务 {data[0]:X2}"
             with ex ->
                 conversation.Reset()
@@ -208,6 +254,19 @@ module internal ApplicationXml =
                 summary <- "载荷损坏"
                 this.Issue ParseStatus.Error pos data.Length reason
                 if not sensitive then attr payload "Raw" (Convert.ToHexString data)
+        member this.Assembled (conversation:Conversation) number src dst pos length sources data =
+            try
+                let app,dir = conversation.Decode number src dst Int32.MinValue data
+                let assembled = node "Reassembled"
+                attr assembled "SourceFrames" sources
+                assembled.Add app
+                root.Add assembled
+                direction <- dir
+                summary <- "链路重组 · "+app.Name.LocalName
+                if app.Name.LocalName="Unknown" then this.Issue ParseStatus.Partial pos length "重组后服务未知"
+            with _ ->
+                conversation.Reset()
+                this.Issue ParseStatus.Partial pos length "重组后载荷不完整"
         member _.Finish() =
             attr root "Status" (string status)
             ParseStep.Frame {Length=raw.Length;Status=status;Direction=direction;Summary=summary;Fields=List.ofSeq rows

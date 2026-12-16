@@ -40,13 +40,53 @@ module ReadIec =
 
     let private beginHdlc _ =
         let session = Conversation()
+        let parts = ResizeArray<int*byte[]>()
+        let mutable expected = None
+        let reset () =
+            parts.Clear()
+            expected <- None
+            session.Reset()
+        let information (doc:Document) number (h:Hdlc.Header) sequence =
+            let info = h.Info
+            let p = h.ControlAt+3
+            let src,dst = h.Source,h.Destination
+            let llc = info[..2]=Wire.hex "E6E600" || info[..2]=Wire.hex "E6E700"
+            let next = Some(src,dst,(sequence+1)%8)
+            if llc then doc.Field "LLC" "LLC" p 3 (Analysis.hex info[..2])
+            if llc && not h.Segmented && info.Length>3 then
+                if expected.IsSome then reset()
+                doc.Application session number src dst (p+3) info[3..]
+            else
+                doc.Sensitive <- true
+                doc.Summary <- "HDLC 链路分段"
+                let skip = if llc then 3 else 0
+                let part = info[skip..]
+                let start = llc && expected.IsNone
+                let follows = not llc && expected=Some(src,dst,sequence)
+                if part.Length>0 then
+                    let description = if (start && part[0]=0x60uy) || not (start || follows) ||
+                                         (follows && (snd parts[0])[0]=0x60uy) then "••••" else Analysis.hex part
+                    field doc.Root "Segment" (p+skip) part.Length description
+                if part.Length=0 || not (start || follows) then
+                    reset()
+                    doc.Issue ParseStatus.Partial h.ControlAt 1 "缺少 LLC、缺段、重复或发送序号不连续"
+                else
+                    parts.Add(number,part)
+                    if h.Segmented then
+                        expected <- next
+                        doc.Issue ParseStatus.Partial (p+skip) part.Length "等待后续 HDLC 分段"
+                    else
+                        let sources = parts |> Seq.map (fst >> string) |> String.concat ","
+                        doc.Assembled session number src dst p part.Length sources (parts |> Seq.map snd |> Array.concat)
+                        expected <- None
+                        parts.Clear()
         fun (input:ParseInput) ->
             let rest = input.Bytes.Slice input.Offset
             match Hdlc.frameLength rest with
             | ValueNone -> ParseStep.NeedMore "HDLC 帧头不完整"
-            | ValueSome n when n < 9 -> session.Reset(); ParseStep.Unknown
+            | ValueSome n when n < 9 -> reset(); ParseStep.Unknown
             | ValueSome n when n > rest.Length -> ParseStep.NeedMore $"HDLC 需要 {n} 字节，实收 {rest.Length}"
-            | ValueSome n when rest.Span[n-1]<>126uy -> session.Reset(); ParseStep.Unknown
+            | ValueSome n when rest.Span[n-1]<>126uy -> reset(); ParseStep.Unknown
             | ValueSome n ->
                 let raw = rest.Slice(0,n).ToArray()
                 let doc = Document("HDLC",raw)
@@ -74,22 +114,17 @@ module ReadIec =
                     let headerOk = info.Length=0 || verify "HCS" (at+1) h.Hcs
                     let valid = verify "FCS" (n-3) h.Fcs && headerOk
                     if not valid then
-                        session.Reset()
+                        reset()
                         doc.Sensitive <- info.Length>0
                         doc.Summary <- "校验失败"
                     elif kind="I" then
-                        if info.Length>3 && (info[..2]=Wire.hex "E6E600" || info[..2]=Wire.hex "E6E700") && not h.Segmented then
-                            doc.Field "LLC" "LLC" p 3 (Analysis.hex info[..2])
-                            doc.Application session input.Number h.Source h.Destination (p+3) info[3..]
-                        else
-                            doc.Sensitive <- true
-                            doc.Issue ParseStatus.Partial at 1 "缺少 LLC 或分段上下文"
+                        information doc input.Number h ((c >>> 1) &&& 7)
                     elif kind="SNRM" || kind="UA" || kind="DISC" then
-                        session.Reset()
+                        reset()
                         if info.Length>0 then doc.Field "协商参数" "Parameters" p info.Length (Analysis.hex info)
                     elif info.Length>0 then doc.Field "信息域" "Information" p info.Length (Analysis.hex info)
                 with :? System.InvalidOperationException as e ->
-                    session.Reset()
+                    reset()
                     doc.Issue ParseStatus.Error 3 (n-6) e.Message
                 doc.Finish()
 

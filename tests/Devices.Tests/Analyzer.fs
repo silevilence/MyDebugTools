@@ -165,3 +165,34 @@ let Hdlc () =
         Assert.Equal(ParseStatus.Error,r.Status)
         Assert.DoesNotContain("GetRequestNormal",r.Xml.Value)
     Assert.Equal(ParseStatus.Incomplete,(decode sampleB[..19]).Result.Status)
+
+let segment more control (info:string) =
+    let n = info.Length/2+9
+    let head = (if more then "A8" else "A0") + n.ToString("X2")+"0321"+control
+    let body = head+MeterInterop.crc head+info
+    "7E"+body+MeterInterop.crc body+"7E"
+
+[<Fact>]
+let Reassembly () =
+    let first = segment true "30" ("E6E600"+getB[..11])
+    let last = segment false "32" getB[12..]
+    let ack = MeterInterop.hdlc 0x31 "" |> Convert.ToHexString
+    let run = analyze ReadIec.hdlc
+    let frames = (run (first+ack+last)).Frames
+    Assert.Equal(3,frames.Length)
+    Assert.Contains("SourceFrames=\"1,3\"",xml frames[2])
+    Assert.Contains("GetRequestNormal",xml frames[2])
+    for s in [first+first+last;last;first+segment false "34" getB[12..]] do
+        for f in (run s).Frames do Assert.DoesNotContain("Reassembled",f.Result.Xml.Value)
+    let meter = Meter(MeterTests.settings "")
+    meter.Set (IecTests.preset "00010000" "12.34")
+    let directory = Cosem.directory meter 1
+    let parts = directory |> Array.chunkBySize 32
+    let packets = parts |> Array.mapi (fun i part ->
+        let final = if i=parts.Length-1 then "01" else "00"
+        wrap $"C402C1{final}{i+1:X8}00{part.Length:X2}{Convert.ToHexString part}")
+    let blocks data = (analyze ReadIec.wrapper (String.concat "" data)).Frames |> Array.last
+    let doc = xml (blocks packets)
+    for token in ["Reassembled";"Array";"Structure";"0100010800FF"] do Assert.Contains(token,doc)
+    for incomplete in [packets[1..];Array.append [|packets[0]|] packets] do
+        Assert.DoesNotContain("Reassembled",(blocks incomplete).Result.Xml.Value)
