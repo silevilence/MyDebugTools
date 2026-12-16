@@ -2,6 +2,7 @@
 #r "Avalonia.Base.dll"
 #r "Avalonia.Controls.dll"
 #r "Avalonia.Desktop.dll"
+#r "AvaloniaEdit.dll"
 #r "MyDebugTools.Contracts.dll"
 #r "MyDebugTools.Host.dll"
 #r "Devices.dll"
@@ -72,6 +73,17 @@ let check () =
     editor.Text <- a.Replace("D1","D0")+a
     click "解析"
     click "成功 1"
+    let filterColors =
+        ["成功 1";"部分解析 0";"帧错误 1";"数据不完整 0";"未识别 0"]
+        |> List.map (fun title ->
+            let item = descendants() |> controls<Button> |> Seq.find (fun b -> string b.Content=title)
+            string item.Foreground)
+    if List.distinct filterColors |> List.length <> 5 then failwith "五种状态应具有独立颜色"
+    click "部分解析 0"
+    if descendants() |> controls<Button> |> Seq.exists (fun b -> string b.Content="复制原文") then failwith "空筛选残留帧详情"
+    click "帧错误 1"
+    if not ((copy "复制字段列表").Contains("帧错误")) then failwith "错误筛选丢失"
+    click "成功 1"
     if copy "复制原文"<>a then failwith "未复制选中帧"
     if not ((copy "复制字段列表").Contains("当前反向有功电能数据块")) then failwith "缺少标识名称"
     editor.Text <- "68010000000000681410333333333333333333333333AB8967453916"
@@ -92,12 +104,87 @@ let check () =
             let xml = XDocument.Parse(copy "复制 XML")
             if xml.Root.Name.LocalName<>name || Seq.isEmpty (xml.Descendants(XName.Get "GetRequestNormal")) then
                 failwith "复制单帧 XML 失败"
+    let xmlView () =
+        let view = descendants() |> controls<SyntaxEditor> |> Seq.exactlyOne
+        if not view.IsReadOnly || isNull view.SyntaxHighlighting then failwith "XML 未使用只读高亮编辑器"
+        view
+    editor.Text <- "000100010001001BC1018500010000603534FF0200090C504541303030353339333533"
+    click "解析"
+    let fields = copy "复制字段列表"
+    if not (fields.Contains("PEA000539353") && fields.Contains("高优先级")) then failwith "缺少中文解读"
+    let view = xmlView()
+    if view.Text<>copy "复制 XML" then failwith "XML 展示与复制内容不同"
+    let start = view.Text.IndexOf("<ClassId ")
+    let finish = view.Text.IndexOf("</LogicalName>") + "</LogicalName>".Length
+    view.Select(start,finish-start)
+    if copy "复制选中内容"<>view.Text[start..finish-1] then failwith "跨行复制 XML 失败"
+    view.CaretOffset <- view.Text.IndexOf("<LogicalName ")+1
+    click "定位 XML 字段"
+    if editor.SelectedText<>"0000603534FF" then failwith "XML 字段定位失败"
+    let parameter name =
+        descendants() |> controls<TextBox>
+        |> Seq.find (fun box -> Avalonia.Automation.AutomationProperties.GetName(box)=name)
+    let checkDefaults () =
+        for name,value in ["全局加密密钥","000102030405060708090A0B0C0D0E0F"
+                           "认证密钥","D0D1D2D3D4D5D6D7D8D9DADBDCDDDEDF"] do
+            let box = parameter name
+            if box.Text<>value || box.PasswordChar<>'●' then failwith $"{name} 未正确预填或遮挡"
+    for index in [1;2] do
+        picker.SelectedIndex <- index
+        checkDefaults()
+    // Suite 0 GET, sender MST-TEST, counter 7, encrypted with the two public test sequences.
+    editor.Text <- "0001001000010020C81E300000000787656482B88311FEB52576E7B306218DFCAC3F01FF6488DAA8"
+    checkDefaults()
+    let title = parameter "系统标题（发送方）"
+    if not (String.IsNullOrEmpty title.Text) then failwith "系统标题不应预填"
+    title.Text <- "4D53542D54455354"
+    click "应用并验证"
+    if not ((copy "复制 XML").Contains("GetRequestNormal")) then failwith "默认密钥未解密测试报文"
+    click "清除临时参数"
+    if (copy "复制 XML").Contains("Decrypted") then failwith "清除后仍显示明文"
+    for name in ["系统标题（发送方）";"全局加密密钥";"认证密钥"] do
+        if not (String.IsNullOrEmpty (parameter name).Text) then failwith $"{name} 未清空"
+    title.Text <- "4D53542D54455354"
+    click "恢复默认密钥"
+    checkDefaults()
+    if title.Text<>"4D53542D54455354" then failwith "恢复密钥改变了系统标题"
+    (parameter "认证密钥").Text <- String('1',32)
+    editor.Text <- "RX 00"
+    checkDefaults()
+    if not (String.IsNullOrEmpty title.Text) then failwith "更换报文后保留了旧标题"
+    let trace =
+        "RX 000100100001003E603CA109060760857405080103A60A04084D53542D54455354BE230421211F3000000006D466209BE330979C5EE46AE930D1D8180FE173DACBFA439A0DB0\n"+
+        "TX 000100010010004A6148A109060760857405080103A203020100A305A103020100A40A04084D45544552303031BE230421281F3000000009F48F17188886D285F76EC3C541C9ABB3A04164811C0A7A49193A\n"+
+        "RX 0001001000010020C81E300000000787656482B88311FEB52576E7B306218DFCAC3F01FF6488DAA8\n"+
+        "TX 000100010010001CCC1A300000000AD1D75361F59475F7EA079728D9549692FB57E51762"
+    click "清空输入"
+    title.Text <- "4D45544552303031"
+    editor.Text <- trace
+    if title.Text<>"4D45544552303031" then failwith "首次粘贴丢失手填标题"
+    title.Text <- ""
+    click "解析"
+    click "成功 4"
+    let frames = descendants() |> controls<ListBox> |> Seq.head
+    frames.SelectedIndex <- 3
+    if not ((copy "复制 XML").Contains("AARE · 帧 2")) then failwith "未使用应答方标题"
+    frames.SelectedIndex <- 2
+    if not ((copy "复制 XML").Contains("AARQ · 帧 1")) then failwith "未使用请求方标题"
+    if not (String.IsNullOrEmpty title.Text) then failwith "自动标题占用了手填字段"
+    title.Text <- "4D45544552303031"
+    click "应用并验证"
+    click "帧错误 2"
+    let failed = copy "复制 XML"
+    if not (failed.Contains("手动填写")) || failed.Contains("Decrypted") then failwith "手填优先级错误"
+    title.Text <- ""
+    click "应用并验证"
+    click "成功 4"
     let first = "000100010010000CC402C1000000000100020500"
     let second = "000100010010000DC402C1010000000200030004D2"
     editor.Text <- "[10:03:04] 接收 "+first+"\n[10:03:05] 接收 "+second
     click "解析"
     click "重组报文 1"
     let assembled = XDocument.Parse(copy "复制重组 XML")
+    if not ((xmlView()).Text.Contains("1234")) then failwith "重组 XML 未高亮"
     if assembled.Root.Name.LocalName<>"Reassembled" || assembled.Root.Value<>"1234" then failwith "重组数据错误"
     click "帧 2"
     if editor.SelectedText<>second then failwith "未定位到第二帧"

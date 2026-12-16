@@ -7,25 +7,7 @@ open MyDebugTools.Devices.Meter
 open MyDebugTools.Devices.Meter.Wire
 
 module internal ApplicationXml =
-    let node name = XElement(XName.Get name)
-    let attr (x:XElement) name (v:obj) = x.SetAttributeValue(XName.Get name,v)
-    let span (x:XElement) pos size =
-        if pos>=0 && size>0 then
-            attr x "Offset" pos
-            attr x "Length" size
-        x
-    let child (parent:XElement) name pos size (v:obj) =
-        let x = span (node name) pos size
-        x.SetValue v
-        parent.Add x
-        x
-    let field parent name pos size value = child parent name pos size value |> ignore
-    let check ok reason = if not ok then invalidOp reason
-    let require (data:byte[]) pos size =
-        check (pos>=0 && pos<=data.Length-size) $"偏移 {pos} 需要 {size} 字节，剩余 {max 0 (data.Length-pos)}"
-    let exact (data:byte[]) finish =
-        check (data.Length=finish) $"应用层期望 {finish} 字节，实收 {data.Length}"
-    let hexByte (value:byte) = value.ToString("X2")
+    open IecData
 
     let rec value depth (parent:XElement) offset (data:byte[]) pos =
         check (depth<48) "嵌套层数过多"
@@ -49,6 +31,15 @@ module internal ApplicationXml =
             parent.Add(span x (offset+pos) (next-pos))
             next
         | 3uy -> scalar "Boolean" 1 (fun b -> b[0]<>0uy)
+        | 4uy ->
+            let n,start = AttributeRequest.length data (pos+1)
+            let size = (n+7)/8
+            require data start size
+            let bits = String(Array.init n (fun i -> if int data[start+i/8] &&& (128 >>> (i%8))=0 then '0' else '1'))
+            let x = child parent "BitString" (offset+pos) (start+size-pos) bits
+            attr x "Count" n
+            attr x "Raw" (Convert.ToHexString data[start..start+size-1])
+            start+size
         | 5uy -> scalar "Int32" 4 (fun b -> i32 b)
         | 6uy -> scalar "UInt32" 4 (fun b -> uint32(i32 b))
         | 9uy | 10uy | 12uy ->
@@ -63,6 +54,7 @@ module internal ApplicationXml =
                 | _ -> "Utf8String",Text.Encoding.UTF8.GetString b
             let x = child parent name (offset+pos) (start+n-pos) (Xml.XmlConvert.VerifyXmlChars text)
             attr x "Raw" raw
+            if data[pos]=9uy then octetMeaning b |> Option.iter (meaning x)
             start+n
         | 15uy -> scalar "Int8" 1 (fun b -> sbyte b[0])
         | 16uy -> scalar "Int16" 2 (fun b -> int16 (u16 b 0))
@@ -73,9 +65,13 @@ module internal ApplicationXml =
         | 22uy -> scalar "Enum" 1 (fun b -> b[0])
         | 23uy -> scalar "Float32" 4 (fun b -> BitConverter.Int32BitsToSingle(i32 b))
         | 24uy -> scalar "Float64" 8 (fun b -> BitConverter.Int64BitsToDouble(i64 b))
+        | 25uy -> scalar "DateTime" 12 (calendar 25uy)
+        | 26uy -> scalar "Date" 5 (calendar 26uy)
+        | 27uy -> scalar "Time" 4 (calendar 27uy)
         | tag -> invalidOp $"偏移 {pos} 未知数据类型 {tag:X2}"
 
     let result parent offset (data:byte[]) pos =
+        field parent "ResultChoice" (offset+pos) 1 (if data[pos]=0uy then "数据" else "访问错误")
         match data[pos] with
         | 0uy -> value 0 parent offset data (pos+1)
         | 1uy ->
@@ -83,13 +79,29 @@ module internal ApplicationXml =
             pos+2
         | _ -> invalidOp "无效数据访问结果"
 
+    let classField x pos cls =
+        let label =
+            match cls with
+            | 1 -> "数据对象（Data）" | 3 -> "寄存器" | 4 -> "扩展寄存器"
+            | 5 -> "需量寄存器" | 7 -> "曲线记录" | 8 -> "时钟"
+            | 12 -> "短名关联" | 15 -> "逻辑名关联" | 64 -> "安全设置"
+            | _ -> "接口类"
+        meaning (child x "ClassId" pos 2 cls) label
+
     let descriptor (parent:XElement) offset (data:byte[]) pos (a:AttributeRequest.Attribute) =
-        let x = span (node "Object") (offset+pos) 9
-        field x "ClassId" (offset+pos) 2 a.Class
+        let x = span (node "Object") (offset+pos) 10
+        classField x (offset+pos) a.Class
         let ln = child x "LogicalName" (offset+pos+2) 6 a.Name
         attr ln "Raw" (Convert.ToHexString data[pos+2..pos+7])
         attr ln "OBIS" a.Name
-        field x "AttributeId" (offset+pos+8) 1 a.Index
+        let id = child x "AttributeId" (offset+pos+8) 1 a.Index
+        match a.Class,a.Index with
+        | _,1 -> meaning id "逻辑名"
+        | (1|3|4),2 -> meaning id "值（Value）"
+        | 8,2 -> meaning id "当前日期时间"
+        | (3|4),3 -> meaning id "倍率与单位"
+        | _ -> ()
+        field x "AccessSelection" (offset+pos+9) 1 false
         parent.Add x
 
     let protectedTags = [0x21uy;0x28uy;0xC8uy;0xC9uy;0xCBuy;0xCCuy;0xCDuy;0xCFuy]
@@ -99,10 +111,23 @@ module internal ApplicationXml =
          {OptionKey="block";Label="全局加密密钥";Secret=true}
          {OptionKey="auth";Label="认证密钥";Secret=true}]
 
-    let protection options decode parent offset (packet:byte[]) =
+    type SenderTitle = { Hex:string; Source:string }
+    type AssociationTitles =
+        | Opening of caller:SenderTitle option
+        | Established of caller:SenderTitle option * responder:SenderTitle option
+        | Closing of responder:SenderTitle option
+
+    let protectedResponse tag = tag=0x28uy || tag>=0xCCuy
+
+    let protection options inferred decode parent offset (packet:byte[]) =
         let body = Gcm.envelope packet
         let pos = offset+packet.Length-body.Length
-        field parent "SecurityControl" pos 1 (hexByte body[0])
+        let control = child parent "SecurityControl" pos 1 (hexByte body[0])
+        let mode =
+            match body[0] &&& 0x30uy with
+            | 0x30uy -> "认证与加密" | 0x20uy -> "仅加密" | 0x10uy -> "仅认证" | _ -> "无保护"
+        let suite = body[0] &&& 15uy
+        meaning control $"Suite {suite} · {mode}"
         field parent "InvocationCounter" (pos+1) 4 (Gcm.count body)
         if body[0]<>0x30uy then
             attr parent "Incomplete" "不支持的安全控制，无法验证内容"
@@ -111,11 +136,25 @@ module internal ApplicationXml =
             check (body.Length>=18) "Suite 0 密文或认证标签不完整"
             field parent "Ciphertext" (pos+5) (body.Length-17) (Convert.ToHexString body[5..body.Length-13])
             field parent "AuthenticationTag" (pos+body.Length-12) 12 (Convert.ToHexString body[body.Length-12..])
+            let manual = Map.tryFind "title" options |> Option.defaultValue "" |> _.Trim()
+            let options =
+                match inferred with
+                | _ when manual<>"" ->
+                    attr parent "SystemTitleSource" "手动填写"
+                    options
+                | Some title ->
+                    attr parent "SystemTitleSource" title.Source
+                    attr parent "SystemTitle" title.Hex
+                    Map.add "title" title.Hex options
+                | None -> options
             let parameters =
                 suiteOptions |> List.map (fun spec ->
                     let n = if spec.OptionKey="title" then 8 else 16
                     let text = Map.tryFind spec.OptionKey options |> Option.defaultValue "" |> _.Trim()
-                    if text="" then Error ("缺少"+spec.Label)
+                    if text="" && spec.OptionKey="title" then
+                        let handshake = if protectedResponse packet[0] then "AARE" else "AARQ"
+                        Error $"缺少发送方系统标题，请一并粘贴 {handshake} 或手动填写"
+                    elif text="" then Error ("缺少"+spec.Label)
                     elif not (Access.validHex n text) then Error $"{spec.Label} 需要 {n*2} 位十六进制数"
                     else Ok(hex text))
             match parameters with
@@ -125,7 +164,7 @@ module internal ApplicationXml =
                     let content = span (node "Decrypted") (pos+5) (body.Length-17)
                     attr content "Source" "密文 · 认证标签校验通过"
                     if packet[0]=0x21uy || packet[0]=0x28uy then
-                        field content (if plain[0]=1uy then "InitiateRequest" else "InitiateResponse") -1 0 (Convert.ToHexString plain)
+                        initiate content Int32.MinValue (packet[0]=0x21uy) plain
                     else content.Add(decode plain : XElement)
                     parent.Add content
                 with
@@ -136,7 +175,7 @@ module internal ApplicationXml =
                 let errors = parameters |> List.choose (function Error msg -> Some msg | _ -> None)
                 attr parent "Incomplete" ("Suite 0 认证标签未验证 · "+String.concat "，" errors)
 
-    let association options parent offset (data:byte[]) =
+    let association options number releaseTitle parent offset (data:byte[]) =
         let outer = fields data
         check (outer.Count=1) "关联长度错误"
         let bytes = outer[data[0]]
@@ -147,6 +186,22 @@ module internal ApplicationXml =
             check (context.Length=9 && context[..7]=hex "0607608574050801") "应用上下文标识无效"
             if data[0]=0x60uy then check (args.ContainsKey 0xBEuy) "缺少关联协商数据"
             else check (args.ContainsKey 0xA2uy && args.ContainsKey 0xA3uy) "关联结果或诊断缺失"
+        // The ACSE title wraps an eight-byte OCTET STRING, not the tag and length.
+        let title =
+            let read tag name =
+                Map.tryFind tag args |> Option.bind (fun encoded ->
+                    let inner = fields encoded
+                    match Map.tryFind 4uy inner with
+                    | Some value when inner.Count=1 && value.Length=8 ->
+                        Some {Hex=Convert.ToHexString value;Source= $"{name} · 帧 {number}"}
+                    | _ ->
+                        attr parent "Incomplete" $"{name} 系统标题应为 8 字节"
+                        None)
+            match data[0] with
+            | 0x60uy -> read 0xA6uy "AARQ"
+            | 0x61uy -> read 0xA4uy "AARE"
+            | _ -> releaseTitle
+        let mutable accepted = true
         let mechanism =
             match Map.tryFind 0x8Buy args |> Option.orElseWith (fun () -> Map.tryFind 0x89uy args) with
             | None when args.ContainsKey 0xACuy -> "未知"
@@ -175,6 +230,8 @@ module internal ApplicationXml =
                 | 0xBEuy -> "UserInformation"
                 | 0xA4uy -> "ResponderTitle"
                 | 0xA6uy -> "CallerTitle"
+                | 0x8Auy -> "SenderRequirements"
+                | 0x88uy -> "ResponderRequirements"
                 | 0x89uy | 0x8Buy -> "Mechanism"
                 | 0xAAuy -> "ServerChallenge"
                 | 0x80uy -> "Reason"
@@ -182,26 +239,67 @@ module internal ApplicationXml =
                 | _ -> "Tag"+hexByte tag
             let pos = offset+data.Length-bytes.Length+i
             let size = start-i+b.Length
-            if tag=0xACuy then
+            if title.IsSome && ((tag=0xA6uy && data[0]=0x60uy) || (tag=0xA4uy && data[0]=0x61uy)) then
+                field parent name (pos+size-8) 8 title.Value.Hex
+            elif tag=0xA1uy && b.Length=9 then
+                let context =
+                    match b[8] with
+                    | 1uy -> "逻辑名引用（LN）"
+                    | 2uy -> "短名引用（SN）"
+                    | 3uy -> "逻辑名引用（LN）· 报文保护"
+                    | 4uy -> "短名引用（SN）· 报文保护"
+                    | _ -> "未知应用上下文"
+                meaning (child parent name pos size (Convert.ToHexString b)) context
+            elif tag=0x8Auy || tag=0x88uy then
+                check (b.Length>=2 && b[0]<8uy) "ACSE 要求位串不完整"
+                let auth = b[1] &&& 0x80uy <> 0uy
+                meaning (child parent name pos size (Convert.ToHexString b)) (if auth then "认证位 1 · 要求认证" else "认证位 0 · 无需认证")
+            elif tag=0x89uy || tag=0x8Buy then
+                field parent name pos size mechanism
+            elif tag=0xA3uy && data[0]=0x61uy then
+                let detail = fields b
+                let source,reason =
+                    if detail.ContainsKey 0xA1uy then "服务用户",detail[0xA1uy]
+                    else "服务提供方",detail[0xA2uy]
+                let code = (fields reason)[2uy] |> Array.exactlyOne
+                let explanation =
+                    match code with
+                    | 0uy -> "正常" | 13uy -> "认证失败" | 14uy -> "需要进一步认证"
+                    | _ -> "关联诊断"
+                meaning (child parent name pos size code) (source+" · "+explanation)
+            elif tag=0xACuy then
                 let challenge = mechanism.StartsWith("HLS")
                 let v = if challenge then Convert.ToHexString ((fields b)[0x80uy]) else "••••"
                 field parent (if challenge then "ClientChallenge" else name) pos size v
             elif tag=0xA2uy && data[0]=0x61uy then
                 let code = (fields b)[2uy] |> Array.exactlyOne
-                let status = if code=0uy then "接受关联，双向认证状态未确定" else "拒绝关联"
+                accepted <- code=0uy
+                let status = if accepted then "接受关联，双向认证状态未确定" else "拒绝关联"
                 attr (child parent name pos size code) "Meaning" status
+            elif tag=0x80uy && data[0]>=0x62uy then
+                let code = Array.exactlyOne b
+                let reason =
+                    match data[0],code with
+                    | _,0uy -> "正常释放"
+                    | 0x62uy,1uy -> "紧急释放"
+                    | 0x63uy,1uy -> "关联未释放"
+                    | _,30uy -> "用户定义"
+                    | _ -> "未知原因"
+                meaning (child parent name pos size code) reason
             elif tag=0xBEuy then
                 let payload = (fields b)[4uy]
                 let inner = span (node name) pos size
+                field inner "UserInformationHeader" pos (size-payload.Length) payload.Length
+                let request = data[0]=0x60uy || data[0]=0x62uy
                 if List.contains payload[0] protectedTags then
-                    check (payload[0]=0x21uy || payload[0]=0x28uy) "未知的受保护协商数据"
-                    protection options (fun _ -> invalidOp "协商数据无效") inner (pos+size-payload.Length) payload
+                    check (payload[0]=(if request then 0x21uy else 0x28uy)) "未知的受保护协商数据"
+                    protection options title (fun _ -> invalidOp "协商数据无效") inner (pos+size-payload.Length) payload
                 else
-                    check (payload.Length>=14 && payload[0]=(if data[0]=0x60uy then 1uy else 8uy)) "协商数据不完整"
-                    inner.SetValue(Convert.ToHexString payload)
+                    initiate inner (pos+size-payload.Length) request payload
                 parent.Add inner
             else field parent name pos size (Convert.ToHexString b)
             i <- start+b.Length
+        title,accepted
 
     let outcome parent offset (data:byte[]) pos =
         let code = data[pos]
@@ -221,9 +319,10 @@ module internal ApplicationXml =
             let encoded = data[pos..finish-1]
             let mapping = Obis.common |> Array.tryFind (fun m -> m.Ln=a.Name && m.Class=a.Class)
             match mapping with
-            | Some m when m.Class=8 ->
-                let dt = MeterClock.decode encoded
-                field parent "DateTime" (offset+pos) encoded.Length (dt.ToString("yyyy-MM-dd HH:mm:ss"))
+            | Some m when m.Class=8 && data[pos]=9uy && encoded.Length=14 ->
+                let clock = calendar 25uy encoded[2..]
+                let octets = (parent:XElement).Elements(XName.Get "OctetString") |> Seq.last
+                meaning octets ("电表时钟 · "+clock)
             | Some m when m.Class=3 && (data[pos]=5uy || data[pos]=6uy) ->
                 let decoded = Cosem.decode m encoded
                 let derived = child parent "DerivedValue" (offset+pos) encoded.Length decoded
@@ -234,13 +333,14 @@ module internal ApplicationXml =
     let action parent offset (data:byte[]) =
         require data 3 10
         let cls,ln,methodId = u16 data 3,Cosem.ln data[5..10],int data[11]
-        field parent "ClassId" (offset+3) 2 cls
+        classField parent (offset+3) cls
         let name = child parent "LogicalName" (offset+5) 6 ln
         attr name "OBIS" ln
         let methodNode = child parent "MethodId" (offset+11) 1 methodId
         if cls=15 && ln=Obis.directory && methodId=1 then attr methodNode "Meaning" "HLS 挑战应答，未验证身份"
         if (cls=3 && methodId=1) || (cls=8 && methodId=6) then
             attr methodNode "Meaning" (Obis.standard cls ln methodId).Label
+        field parent "ParameterPresent" (offset+12) 1 (data[12]<>0uy)
         match data[12] with
         | 0uy -> exact data 13
         | 1uy -> exact data (value 0 parent offset data 13)
@@ -272,10 +372,21 @@ module internal ApplicationXml =
         let mutable pending = Map.empty<Exchange,Request option>
         let mutable blocks = Map.empty<Exchange,ResizeArray<int[]*byte[]>>
         let mutable writeTargets = Map.empty<Exchange,AttributeRequest.Attribute[]*bool>
-        member _.Reset() =
+        let mutable titles = Map.empty<int*int,AssociationTitles>
+        let clearExchanges () =
             writeTargets <- Map.empty
             pending <- Map.empty
             blocks <- Map.empty
+        let sender src dst tag =
+            let response = protectedResponse tag
+            let endpoints = if response then dst,src else src,dst
+            match Map.tryFind endpoints titles with
+            | Some (Opening caller) when not response -> caller
+            | Some (Established(caller,responder)) -> if response then responder else caller
+            | _ -> None
+        member _.Reset() =
+            clearExchanges()
+            titles <- Map.empty
         member private _.ReadBlock (x:XElement) (sources:int[]) src dst offset (data:byte[]) pos =
             let id = src,dst,data[0],data[2]
             let final,n = AttributeRequest.blockHeader data pos
@@ -350,23 +461,79 @@ module internal ApplicationXml =
             let x = span (node kind) offset data.Length
             let direction =
                 if kind="Protected" then
-                    if tag=0x28uy || tag>=0xCCuy then "服务端应答" else "客户端请求"
+                    if protectedResponse tag then "服务端应答" else "客户端请求"
                 elif name.Contains "Response" || name="AARE" || name="RLRE" then "服务端应答"
                 elif name="Unknown" then "方向未知" else "客户端请求"
+            let service =
+                match kind with
+                | "AARQ" -> "关联请求"
+                | "AARE" -> "关联应答"
+                | "RLRQ" -> "释放请求"
+                | "RLRE" -> "释放应答"
+                | "Protected" -> "受保护报文"
+                | _ ->
+                    match tag with
+                    | 0xC0uy -> "读取属性请求" | 0xC4uy -> "读取属性应答"
+                    | 0xC1uy -> "写入属性请求" | 0xC5uy -> "写入属性应答"
+                    | 0xC3uy -> "方法调用请求" | 0xC7uy -> "方法调用应答"
+                    | _ -> direction
+            meaning (child x "Service" offset 1 kind) service
+            if tag>=0x60uy && tag<=0x63uy then
+                let length,start = AttributeRequest.length data 1
+                field x "ContentLength" (offset+1) (start-1) length
             match tag with
             | t when List.contains t protectedTags ->
                 attr x "ServiceTag" (hexByte t)
-                protection options (fun plain -> this.Decode sources src dst Int32.MinValue plain |> fst) x offset data
+                protection options (sender src dst tag) (fun plain -> this.Decode sources src dst Int32.MinValue plain |> fst) x offset data
             | 0x60uy | 0x61uy | 0x62uy | 0x63uy ->
-                this.Reset()
-                association options x offset data
+                clearExchanges()
+                let endpoints = if tag=0x60uy || tag=0x62uy then src,dst else dst,src
+                let previous =
+                    match tag with
+                    | 0x62uy -> sender src dst 0x21uy
+                    | 0x63uy ->
+                        match Map.tryFind endpoints titles with
+                        | Some (Closing responder) -> responder
+                        | _ -> sender src dst 0x28uy
+                    | _ -> None
+                let title,accepted = association options number previous x offset data
+                match tag with
+                | 0x60uy -> titles <- titles.Add(endpoints,Opening title)
+                | 0x61uy when accepted ->
+                    let caller =
+                        match Map.tryFind endpoints titles with
+                        | Some (Opening request) -> request
+                        | _ -> None
+                    titles <- titles.Add(endpoints,Established(caller,title))
+                | 0x62uy ->
+                    // The peer may still send a protected release response, but no business APDU may reuse this association.
+                    titles <- titles.Add(endpoints,Closing (sender dst src 0x28uy))
+                | _ -> titles <- titles.Remove endpoints
             | 0xD8uy ->
                 exact data 3
                 field x "StateError" (offset+1) 1 data[1]
                 field x "ServiceError" (offset+2) 1 data[2]
             | 0xC0uy | 0xC4uy | 0xC1uy | 0xC5uy | 0xC3uy | 0xC7uy ->
                 let invoke = data[2]
-                field x "InvokeIdAndPriority" (offset+2) 1 (hexByte invoke)
+                let variant =
+                    match tag,data[1] with
+                    | _,1uy -> "普通"
+                    | 0xC0uy,2uy -> "请求下一块"
+                    | 0xC4uy,2uy -> "分块应答"
+                    | 0xC1uy,2uy -> "首块写入"
+                    | 0xC1uy,3uy -> "后续块写入"
+                    | 0xC5uy,2uy -> "分块确认"
+                    | 0xC5uy,3uy -> "末块确认"
+                    | _ -> "列表"
+                field x "Choice" (offset+1) 1 variant
+                let call = child x "InvokeIdAndPriority" (offset+2) 1 (hexByte invoke)
+                let priority = if invoke &&& 0x80uy<>0uy then "高优先级" else "普通优先级"
+                let confirmation = if invoke &&& 0x40uy<>0uy then "确认服务" else "无需确认"
+                let id = invoke &&& 15uy
+                attr call "Priority" priority
+                attr call "ServiceClass" confirmation
+                attr call "InvokeId" id
+                meaning call $"{priority} · {confirmation} · 调用标识 {id}"
                 let key = src,dst,tag,invoke
                 let listed = if tag=0xC1uy || tag=0xC5uy then data[1]>=4uy else data[1]=3uy
                 let remember (target,authentication) =
@@ -444,7 +611,16 @@ module internal ApplicationXml =
             let text = Analysis.hex raw[pos..pos+size-1]
             let el = child root tag pos size v
             attr el "Raw" text
-            rows.Add {Name=title;Start=pos;Length=size;Data=text;Note=string v}
+            let note =
+                match tag with
+                | "Version" -> $"Wrapper 协议版本 {v}"
+                | "SourcePort" | "DestinationPort" -> $"Wrapper 端口 {v}（协议字段）"
+                | "PayloadLength" -> $"声明 {v} 字节，实际 {raw.Length-8} 字节"
+                | _ -> string v
+            rows.Add {Name=title;Start=pos;Length=size;Data=text;Note=note}
+        member _.Segment pos size text =
+            field root "Segment" pos size text
+            rows.Add {Name="分段数据";Start=pos;Length=size;Data=text;Note="HDLC 信息域"}
         member _.Issue state pos length reason =
             if status<>ParseStatus.Error then status <- state
             errors.Add {At=pos;Count=length;Message=reason}
@@ -458,15 +634,17 @@ module internal ApplicationXml =
             sensitive <- data.Length>0 && data[0]=0x60uy
             let payload = span (node "Payload") pos data.Length
             root.Add payload
-            let text = if sensitive then "••••" else Analysis.hex data
-            rows.Add {Name=(if name="Wrapper" then "载荷" else "信息域");Start=pos;Length=data.Length;Data=text;Note="应用层报文 · 详见 XML"}
             try
                 let app,dir = conversation.Decode [|number|] src dst pos data
                 direction <- dir
                 summary <- app.Name.LocalName
                 payload.Add app
+                if not (Seq.isEmpty (app.Descendants(XName.Get "DedicatedKey"))) then sensitive <- true
+                IecFields.append rows raw app
                 this.Check app pos data.Length
-                if summary="Unknown" then this.Issue ParseStatus.Partial pos data.Length $"未知应用服务 {data[0]:X2}"
+                if summary="Unknown" then
+                    rows.Add {Name="未识别载荷";Start=pos;Length=data.Length;Data=Analysis.hex data;Note="未知服务"}
+                    this.Issue ParseStatus.Partial pos data.Length $"未知应用服务 {data[0]:X2}"
             with ex ->
                 conversation.Reset()
                 let reason =
@@ -474,6 +652,7 @@ module internal ApplicationXml =
                     | :? InvalidOperationException -> ex.Message
                     | _ -> "应用层字段缺失、类型或长度错误"
                 summary <- "载荷损坏"
+                rows.Add {Name="异常载荷";Start=pos;Length=data.Length;Data=(if sensitive then "••••" else Analysis.hex data);Note=reason}
                 this.Issue ParseStatus.Error pos data.Length reason
                 if not sensitive then attr payload "Raw" (Convert.ToHexString data)
         member this.Assembled (conversation:Conversation) src dst pos length sources data =

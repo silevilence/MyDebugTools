@@ -2,6 +2,7 @@ namespace MyDebugTools.Devices.Analysis
 
 open MyDebugTools.Contracts
 open MyDebugTools.Devices.Meter
+open IecData
 open ApplicationXml
 
 module ReadIec =
@@ -38,6 +39,29 @@ module ReadIec =
         | n when n &&& 3=1 -> [|"RR";"RNR";"REJ";"SREJ"|][(n >>> 2) &&& 3]
         | _ -> "U"
 
+    let private linkParameters (doc:Document) offset (info:byte[]) =
+        if info.Length<3 || info[..1]<>[|0x81uy;0x80uy|] || int info[2]<>info.Length-3 then
+            doc.Field "协商参数" "Parameters" offset info.Length "未识别的参数格式"
+            doc.Issue ParseStatus.Partial offset info.Length "HDLC 协商参数格式或长度异常"
+        else
+            doc.Field "协商参数头" "ParameterHeader" offset 3 $"{info[2]} 字节"
+            let mutable p = 3
+            while p<info.Length do
+                require info p 2
+                let n = int info[p+1]
+                require info (p+2) n
+                check (n>=1 && n<=4) "HDLC 协商参数宽度异常"
+                let value = info[p+2..p+1+n] |> Array.fold (fun acc b -> acc*256u+uint32 b) 0u
+                let name,tag,unit =
+                    match info[p] with
+                    | 5uy -> "发送信息域上限","MaxInfoTx"," 字节"
+                    | 6uy -> "接收信息域上限","MaxInfoRx"," 字节"
+                    | 7uy -> "发送窗口","WindowTx"," 帧"
+                    | 8uy -> "接收窗口","WindowRx"," 帧"
+                    | other -> "未知参数","Tag"+hexByte other,""
+                doc.Field name tag (offset+p) (2+n) (string value+unit)
+                p <- p+2+n
+
     let private beginHdlc options =
         let session = Conversation(options)
         let parts = ResizeArray<int*byte[]>()
@@ -66,7 +90,7 @@ module ReadIec =
                 if part.Length>0 then
                     let description = if (start && part[0]=0x60uy) || not (start || follows) ||
                                          (follows && (snd parts[0])[0]=0x60uy) then "••••" else Analysis.hex part
-                    field doc.Root "Segment" (p+skip) part.Length description
+                    doc.Segment (p+skip) part.Length description
                 if part.Length=0 || not (start || follows) then
                     reset()
                     doc.Issue ParseStatus.Partial h.ControlAt 1 "缺少 LLC、缺段、重复或发送序号不连续"
@@ -101,13 +125,13 @@ module ReadIec =
                     doc.Summary <- kind
                     if kind="SNRM" || kind="DISC" then doc.Direction <- "客户端请求"
                     elif kind="UA" || kind="DM" then doc.Direction <- "服务端应答"
-                    field doc.Root "Segmented" 1 1 h.Segmented
-                    field doc.Root "PollFinal" at 1 ((c >>> 4) &&& 1)
+                    doc.Field "分段标志" "Segmented" 1 1 h.Segmented
                     doc.Field "目的地址" "Destination" 3 (h.SourceAt-3) h.Destination
                     doc.Field "源地址" "Source" h.SourceAt (at-h.SourceAt) h.Source
                     doc.Field "控制域" "Control" at 1 kind
-                    if kind="I" then field doc.Root "NS" at 1 ((c >>> 1) &&& 7)
-                    if c &&& 3<>3 then field doc.Root "NR" at 1 (c >>> 5)
+                    doc.Field "轮询 / 终帧位" "PollFinal" at 1 ((c >>> 4) &&& 1)
+                    if kind="I" then doc.Field "发送序号 N(S)" "NS" at 1 ((c >>> 1) &&& 7)
+                    if c &&& 3<>3 then doc.Field "接收序号 N(R)" "NR" at 1 (c >>> 5)
                     let verify title pos expected =
                         let ok = raw[pos..pos+1]=expected
                         let check = if ok then "校验成功" else "校验失败"
@@ -125,7 +149,7 @@ module ReadIec =
                         information doc input.Number h ((c >>> 1) &&& 7)
                     elif kind="SNRM" || kind="UA" || kind="DISC" then
                         reset()
-                        if info.Length>0 then doc.Field "协商参数" "Parameters" p info.Length (Analysis.hex info)
+                        if info.Length>0 then linkParameters doc p info
                     elif info.Length>0 then doc.Field "信息域" "Information" p info.Length (Analysis.hex info)
                     verify "FCS" (n-3) h.Fcs |> ignore
                 with :? System.InvalidOperationException as e ->

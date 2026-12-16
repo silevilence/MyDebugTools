@@ -452,3 +452,145 @@ let MisleadingHeaders () =
 let SupersededWrite () =
     let text = [SetTests.first;MeterInterop.set;SetTests.more;SetTests.last] |> List.map wrap |> String.concat ""
     Assert.Empty((analyze ReadIec.wrapper text).Reassembled)
+
+// Independently sealed AES-GCM vectors. Client MST-TEST (6,7), meter METER001 (9,10).
+let secureOpen = "603CA109060760857405080103A60A04084D53542D54455354BE230421211F3000000006D466209BE330979C5EE46AE930D1D8180FE173DACBFA439A0DB0"
+let secureAccept = "6148A109060760857405080103A203020100A305A103020100A40A04084D45544552303031BE230421281F3000000009F48F17188886D285F76EC3C541C9ABB3A04164811C0A7A49193A"
+let secureRead = "C81E300000000787656482B88311FEB52576E7B306218DFCAC3F01FF6488DAA8"
+let secureReply = "CC1A300000000AD1D75361F59475F7EA079728D9549692FB57E51762"
+let testKeys = Map.ofList ["block","000102030405060708090A0B0C0D0E0F";"auth","D0D1D2D3D4D5D6D7D8D9DADBDCDDDEDF"]
+let wrapReply (p:string) = "000100010010"+(p.Length/2).ToString("X4")+p
+let linkReply (p:string) =
+    let head = "A"+(12+p.Length/2).ToString("X3")+"210330"
+    let body = head+MeterInterop.crc head+"E6E700"+p
+    "7E"+body+MeterInterop.crc body+"7E"
+
+[<Fact>]
+let AutomaticTitles () =
+    for parser,request,reply in [ReadIec.wrapper,wrap,wrapReply;ReadIec.hdlc,link,linkReply] do
+        // A trace captured on the meter side labels client requests RX.
+        let text = "COM7 RX "+request secureOpen+"\nCOM7 TX "+reply secureAccept+
+                   "\nCOM7 RX "+request secureRead+"\nCOM7 TX "+reply secureReply
+        let run parameters = (Analysis.run parser parameters CancellationToken.None text).Frames
+        let frames = run (testKeys.Add("title","  "))
+        Assert.Equal(4,frames.Length)
+        for i,operation in Array.indexed [|"InitiateRequest";"InitiateResponse";"GetRequestNormal";"GetResponseNormal"|] do
+            let doc = xml frames[i]
+            Assert.Contains(operation,doc)
+            Assert.Contains((if i%2=0 then "AARQ · 帧 1" else "AARE · 帧 2"),doc)
+        let fieldValue i name = (XDocument.Parse (xml frames[i])).Descendants(XName.Get name) |> Seq.exactlyOne |> _.Value
+        Assert.Equal("4D53542D54455354",fieldValue 0 "CallerTitle")
+        Assert.Equal("4D45544552303031",fieldValue 1 "ResponderTitle")
+        Assert.Contains("1234",xml frames[3])
+        let manual = run (testKeys.Add("title","4D53542D54455354"))
+        Assert.Contains("手动填写",xml manual[2])
+        Assert.Equal(ParseStatus.Error,manual[3].Result.Status)
+        Assert.DoesNotContain("Decrypted",manual[3].Result.Xml.Value)
+
+[<Fact>]
+let TitleIsolation () =
+    let run parser text = (Analysis.run parser testKeys CancellationToken.None text).Frames |> Array.last
+    let last = run ReadIec.wrapper
+    let noTitle handshake (frame:LocatedFrame) =
+        let doc = frame.Result.Xml.Value
+        Assert.Equal(ParseStatus.Partial,frame.Result.Status)
+        Assert.Contains("请一并粘贴 "+handshake,doc)
+        Assert.DoesNotContain("Decrypted",doc)
+    let request,response = wrap secureRead,wrapReply secureReply
+    let a,b = wrap secureOpen,wrapReply secureAccept
+    Assert.Contains("GetRequestNormal",xml (last (a+request)))
+    Assert.Contains("GetResponseNormal",xml (last (b+response)))
+    let rejected = wrapReply "6117A109060760857405080101A203020101A305A10302010D"
+    for text in [request;b+request;a+rejected+request;a+b+wrap MeterInterop.release+request
+                 "COM1: "+a+"\nCOM2: "+request;a+"000100110001"+request[12..]
+                 a+b+wrap MeterInterop.aarq+request] do
+        noTitle "AARQ" (last text)
+    for text in [a+response;a+b+a+response;a+b+wrapReply "6303800100"+response] do
+        noTitle "AARE" (last text)
+    let start = segment true "30" ("E6E600"+secureOpen[..17])
+    let finish = segment false "32" secureOpen[18..]
+    Assert.Contains("GetRequestNormal",xml (run ReadIec.hdlc (start+finish+link secureRead)))
+    let disconnect = MeterInterop.hdlc 0x53 "" |> Convert.ToHexString
+    noTitle "AARQ" (run ReadIec.hdlc (link secureOpen+disconnect+link secureRead))
+
+[<Fact>]
+let ReleaseNegotiation () =
+    let release = "00010001000100176215800100BE10040E01000000065F1F0400007E1F04B0"
+    let response = "00010001000100176315800100BE10040E0800065F1F0400001A1D03AA0007"
+    let translator = Gurux.DLMS.GXDLMSTranslator()
+    for frame,kind,maximum in [release,"InitiateRequest","1200";response,"InitiateResponse","938"] do
+        let reference = translator.MessageToXml(Convert.FromHexString frame)
+        let bits = Text.RegularExpressions.Regex.Matches(reference,"ConformanceBit Name=\"([^\"]+)\"") |> Seq.map (fun m -> m.Groups[1].Value) |> Seq.toArray
+        let parsed = single ReadIec.wrapper frame
+        let doc = XDocument.Parse(xml parsed)
+        Assert.Single(doc.Descendants(XName.Get kind)) |> ignore
+        let flags = doc.Descendants(XName.Get "ConformanceBit") |> Seq.toArray
+        Assert.Equal(24,flags.Length)
+        Assert.Equal<string>(bits,flags |> Array.filter (fun x -> x.Attribute(XName.Get "Enabled").Value="true") |> Array.map (fun x -> x.Attribute(XName.Get "Name").Value))
+        let fields = Analysis.copyFields parsed.Result
+        for value in ["正常释放";"DLMS 版本";"最大 PDU";maximum;"分块读取";"选择性访问"] do Assert.Contains(value,fields)
+        Assert.DoesNotContain("详见 XML",fields)
+    let wrong = single ReadIec.wrapper (release.Replace("040E01","040E08"))
+    Assert.Equal(ParseStatus.Error,wrong.Result.Status)
+
+[<Fact>]
+let IecFieldTable () =
+    let openFrame = single ReadIec.wrapper "00010001000100386036A1090607608574050801018A0207808B0760857405080201AC0A80083132333435363738BE10040E01000000065F1F0400007E1F04B0"
+    let rows = Analysis.copyFields openFrame.Result
+    for text in ["逻辑名引用";"ACSE";"LLS";"专用密钥";"认证口令";"••••";"分块执行方法";"1200"] do Assert.Contains(text,rows)
+    for secret in ["12345678";"3132333435363738";"31 32 33 34 35 36 37 38"] do
+        Assert.DoesNotContain(secret,rows+ (xml openFrame))
+    let set = "000100010001001BC1018500010000603534FF0200090C504541303030353339333533"
+    for parser,pack in modes do
+        let f = single parser (pack set[16..])
+        let fields = Analysis.copyFields f.Result
+        for text in ["高优先级";"无需确认";"调用标识 5";"数据对象";"0.0.96.53.52.255";"属性编号";"选择性访问";"ASCII";"PEA000539353"] do
+            Assert.Contains(text,fields)
+        Assert.Contains("PEA000539353",xml f)
+        let source = f.Result.Fields |> List.find (fun r -> r.Name="逻辑名（OBIS）")
+        Assert.Equal("00 00 60 35 34 FF",source.Data)
+        Assert.Equal(6,source.Length)
+        let get = single parser (pack getB)
+        Assert.Contains("确认服务",Analysis.copyFields get.Result)
+        let linkFields = Analysis.copyFields (single ReadIec.hdlc (link getB)).Result
+        for text in ["发送序号";"接收序号";"分段标志"] do Assert.Contains(text,linkFields)
+
+[<Fact>]
+let SimpleValues () =
+    let decode value = single ReadIec.wrapper (wrapReply ("C401C100"+value))
+    for value,text in ["05FFFFFF88","-120";"06000004D2","1234";"173FC00000","1.5"
+                       "090C07EA0C10030D0A0000800000","2026-12-16 13:10:00"
+                       "1907EA0C10030D0A0019800000","2026-12-16 13:10:00.25"
+                       "1A07EA0C1003","2026-12-16";"1B0D0A0000","13:10:00"
+                       "0409A580","101001011";"09064142263C3E43","AB&<>C"] do
+        let parsed = decode value
+        Assert.Contains(text,Analysis.copyFields parsed.Result)
+        let doc = XDocument.Parse(xml parsed)
+        Assert.Contains(text,doc.Root.Value+String.concat "" (doc.Descendants() |> Seq.collect _.Attributes() |> Seq.map _.Value))
+    let binary = decode "09040001FF88"
+    Assert.DoesNotContain("ASCII",xml binary)
+    let invalid = decode "1A07EA023103"
+    Assert.Equal(ParseStatus.Error,invalid.Result.Status)
+
+[<Fact>]
+let LinkNegotiationAndMaskedParameters () =
+    let snrm = MeterInterop.hdlc 0x93 "818012050180060180070400000001080400000001" |> Convert.ToHexString
+    let info = Analysis.copyFields (single ReadIec.hdlc snrm).Result
+    for item in ["发送信息域上限";"接收信息域上限";"128 字节";"发送窗口";"接收窗口"] do Assert.Contains(item,info)
+    let key = "AABBCCDDEEFF00112233445566778899"
+    let request = wrap ("602EA109060760857405080101BE21041F010110"+key+"0000065F1F0400007E1F04B0")
+    let f = single ReadIec.wrapper request
+    Assert.True(f.Result.Sensitive)
+    let all = xml f + Analysis.copyFields f.Result
+    Assert.Contains("专用密钥",all)
+    Assert.DoesNotContain(key,all)
+    Assert.DoesNotContain("AA BB CC DD",all)
+    let protectedRelease = "6228800100"+secureOpen[50..]
+    let trace = wrap secureOpen + wrap protectedRelease
+    let frames = (Analysis.run ReadIec.wrapper testKeys CancellationToken.None trace).Frames
+    Assert.Contains("InitiateRequest",xml frames[1])
+    let releaseReply = "6328800100"+secureAccept[74..]
+    let both = wrap secureOpen+wrapReply secureAccept+wrap protectedRelease+wrapReply releaseReply
+    let closed = (Analysis.run ReadIec.wrapper testKeys CancellationToken.None (both+wrapReply secureReply)).Frames
+    Assert.Contains("InitiateResponse",xml closed[3])
+    Assert.DoesNotContain("Decrypted",closed[4].Result.Xml.Value)
