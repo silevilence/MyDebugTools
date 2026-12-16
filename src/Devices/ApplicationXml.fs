@@ -416,7 +416,10 @@ module internal ApplicationXml =
                     elif data[1]=2uy || data[1]=5uy then
                         writeTargets <- writeTargets.Add(key,(items,listed))
                         this.ReadBlock x sources src dst offset data finish
-                    else setValues x offset data finish items listed
+                    else
+                        blocks <- blocks.Remove key
+                        writeTargets <- writeTargets.Remove key
+                        setValues x offset data finish items listed
                     remember (target,false)
                 else
                     blocks <- blocks.Remove key

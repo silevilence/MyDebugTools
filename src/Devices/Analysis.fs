@@ -16,6 +16,7 @@ type ReassembledMessage = { Title:string; Sources:int[]; Document:string }
 type Report = { Frames:LocatedFrame[]; Reassembled:ReassembledMessage[]; Error:(int * string) option }
 
 module Analysis =
+    let isIec (parser:ProtocolParser) = parser.Id="iec46" || parser.Id="iec47"
     let hex (bytes:byte[]) = BitConverter.ToString(bytes).Replace('-',' ')
     let copyFields (result:ParsedFrame) =
         [ result.Direction+" · "+result.Summary
@@ -57,7 +58,7 @@ module Analysis =
                     for xml in Option.toList f.Xml do
                         use reader = Xml.XmlReader.Create(new IO.StringReader(xml))
                         let doc = XDocument.Load reader
-                        if f.Status=ParseStatus.Success && (parser.Id="iec46" || parser.Id="iec47") then
+                        if f.Status=ParseStatus.Success && isIec parser then
                             assembled doc |> Option.iter messages.Add
                     step
                 with :? Xml.XmlException -> invalid "无效 XML"
@@ -77,7 +78,7 @@ module Analysis =
             let log = packet.Origin |> Option.map (fun o ->
                 if o.Info="" then $"行 {o.Line}" else $"行 {o.Line} · {o.Info}")
             let channel =
-                if parser.Id="iec46" || parser.Id="iec47" then packet.Origin |> Option.map _.Channel |> Option.defaultValue ""
+                if isIec parser then packet.Origin |> Option.map _.Channel |> Option.defaultValue ""
                 else ""
             if not (sessions.ContainsKey channel) then sessions[channel] <- lazy (parser.Begin settings)
             let beginRun = sessions[channel]

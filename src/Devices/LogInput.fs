@@ -79,8 +79,9 @@ module internal LogInput =
             | ValueSome n when n>=9 && n<=b.Length && b[n-1]=0x7Euy -> n
             | _ -> 0
         | "iec47" ->
+            // Zero cannot start a DLMS APDU. A counter before a real 00 01 header can otherwise consume it.
             match Wire.wrapperHeader input with
-            | ValueSome(Some(_,_,n)) when n>0 && n+8<=b.Length -> n+8
+            | ValueSome(Some(_,_,n)) when n>0 && n+8<=b.Length && b[8]<>0uy -> n+8
             | _ -> 0
         | _ -> 0
 
@@ -94,10 +95,12 @@ module internal LogInput =
                 if length>0 then
                     yield positions[pos..pos+length-1]
                     pos <- pos+length
+                    // One HDLC flag may close a frame and open the next one.
+                    if protocol="iec46" && pos<data.Length && data[pos] &&& 0xF0uy=0xA0uy then pos <- pos-1
                 else pos <- pos+1
     }
 
-    // Metadata is only a display hint. Neither the timestamp nor a direction label is a frame delimiter.
+    // Metadata never sets a frame boundary. Endpoints separate conversations after extraction.
     let private stamp = Regex(@"\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?")
     let private direction = Regex(@"(?i)\b(?:TX|RX|SEND|RECV|RECEIVE|SENT|RECEIVED)\b|接收|发送|收帧|发帧")
     let private endpoint = Regex(@"(?i)\bCOM\d+\b|(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?")
@@ -105,6 +108,7 @@ module internal LogInput =
 
     let private annotate (text:string) groups =
         let mutable line,lineStart,previous,after = 1,0,0,0
+        let mutable lastEnd = 0
         let mutable origin:Origin option = None
         [| for (positions:int[]) in groups do
                let first = positions[0]
@@ -113,18 +117,26 @@ module internal LogInput =
                        previous <- lineStart
                        lineStart <- i+1
                        line <- line+1
-               if origin.IsNone || origin.Value.Line<>line then
-                   let start =
-                       if lineStart>=after && text.AsSpan(lineStart,first-lineStart).Trim().IsEmpty then max after previous
-                       else lineStart
-                   let prefix = text.Substring(start,first-start)
-                   let endpoints = endpoint.Matches prefix |> Seq.map _.Value |> Seq.sort |> String.concat " ↔ "
-                   let info =
-                       [stamp.Match(prefix).Value;endpoints;serial.Match(prefix).Value;direction.Match(prefix).Value]
-                       |> List.filter ((<>) "") |> String.concat " · "
-                   origin <- Some {Line=line;Info=info;Channel=endpoints}
+               let start =
+                   if lineStart>=lastEnd && text.AsSpan(lineStart,first-lineStart).Trim().IsEmpty then previous
+                   else lineStart
+               let beginAt = min first (max lastEnd start)
+               let prefix = text.Substring(beginAt,first-beginAt)
+               let prior = origin |> Option.filter (fun o -> o.Line=line)
+               let endpoints =
+                   endpoint.Matches prefix |> Seq.map (fun m -> m.Value.ToUpperInvariant())
+                   |> Seq.sort |> String.concat " ↔ "
+               let channel =
+                   if endpoints<>"" then endpoints
+                   else prior |> Option.map _.Channel |> Option.defaultValue ""
+               let info =
+                   [stamp.Match(prefix).Value;channel;serial.Match(prefix).Value;direction.Match(prefix).Value]
+                   |> List.filter ((<>) "") |> String.concat " · "
+               if prior.IsNone || info<>channel || endpoints<>"" then
+                   origin <- Some {Line=line;Info=info;Channel=channel}
                yield {Positions=positions;Origin=origin}
-               after <- first |]
+               after <- first
+               lastEnd <- Array.last positions+2 |]
 
     let private custom pattern (token:CancellationToken) (text:string) =
         if String.IsNullOrWhiteSpace pattern then Error(0,"请填写提取规则")

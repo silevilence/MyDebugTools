@@ -129,6 +129,7 @@ let check () =
     editor.Text <- a
     click "解析"
     if not (started.Wait(TimeSpan.FromSeconds 3.)) then failwith "后台工作未启动"
+    picker.SelectedIndex <- 0
     host.Disable "test.slow"
     if not stopped.IsSet then failwith "后台解析未停止"
     click "解析"

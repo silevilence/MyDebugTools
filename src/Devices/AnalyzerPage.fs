@@ -115,7 +115,7 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
                     box.PropertyChanged.Add(fun e -> if e.Property=TextBox.TextProperty then invalidate(); clear())
                     optionPanel.Children.Add(row [label spec.Label;box])
                     yield spec.OptionKey,box ]
-        let secure = selected() |> Option.exists (fun p -> p.Id="iec46" || p.Id="iec47")
+        let secure = selected() |> Option.exists Analysis.isIec
         optionsView.IsVisible <- not edits.IsEmpty
         optionsView.IsExpanded <- not secure
         optionsView.Header <- if secure then "受保护报文（Suite 0） · 临时测试参数" else "解析选项"
@@ -315,7 +315,7 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
                     try
                         let! report = work
                         if not token.IsCancellationRequested then
-                            render (parser.Id="iec46" || parser.Id="iec47") parser.Title report
+                            render (Analysis.isIec parser) parser.Title report
                     with :? OperationCanceledException when token.IsCancellationRequested -> ()
                 finally
                     workers.Remove work |> ignore
@@ -359,7 +359,7 @@ type private AnalyzerPage(registry:IParserRegistry,clipboard:Control -> IClipboa
         input.AddHandler(InputElement.KeyDownEvent,(fun _ e ->
             if e.Key=Key.Enter && e.KeyModifiers=KeyModifiers.Control then e.Handled <- true; parse()),
             Interactivity.RoutingStrategies.Tunnel)
-        picker.SelectionChanged.Add(fun _ -> if not refreshing then showOptions())
+        picker.SelectionChanged.Add(fun _ -> if not refreshing then stop(); showOptions())
     member _.Reload() =
         let previous = selected()
         refreshing <- true

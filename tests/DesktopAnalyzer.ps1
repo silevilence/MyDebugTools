@@ -40,6 +40,13 @@ function Check-Analyzer {
         [void](Wait-Element '成功 2' $button)
         [void](Wait-Element '复制 XML' $button)
     }
+    Select-Reader 'IEC 62056-47（Wrapper）'
+    $editor.SetValue("[10:03:04] COM1 RX 000100010010000CC402C1000000000100020500`n[10:03:05] COM1 RX 000100010010000DC402C1010000000200030004D2")
+    Invoke-Control '解析'
+    Invoke-Control '重组报文 1'
+    [void](Wait-Element '复制重组 XML' $button)
+    Invoke-Control '帧 2'
+    [void](Wait-Element '帧 2 · IEC 62056-47（Wrapper） · 服务端应答' $label)
     $editor.SetValue('AA 2A')
     Open-Manager
     Invoke-Control '启用 工作台'
@@ -72,5 +79,5 @@ function Check-Analyzer {
     [void](Wait-Element '启用 字节探针' $button)
     Invoke-Control '检查卸载'
     [void](Wait-Element '已回收 3 个旧版本。仍待回收：无' $label)
-    'PASS 0013 · offline frames, XML, stale results, reload twice, three old versions collected'
+    'PASS 0013 · offline frames, mixed logs, XML, block reassembly, source navigation, stale results, reload twice, three old versions collected'
 }

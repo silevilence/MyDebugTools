@@ -432,3 +432,23 @@ let AssembledMessages () =
         Assert.Empty((analyze ReadIec.wrapper invalid).Reassembled)
     for invalid in [last;first+first+last;first+last[..last.Length-7]+"00007E"] do
         Assert.Empty((analyze ReadIec.hdlc invalid).Reassembled)
+
+[<Fact>]
+let MisleadingHeaders () =
+    let w = wrap getB
+    for prefix in ["RX 00 01 | ";"RX 00 01 00 10 00 01 ";"[00:01:00:10:00:01:00:02] ";"RX 00 01 00 01 00 10 00 0D "] do
+        let frame = single ReadIec.wrapper (prefix+w)
+        Assert.Equal(w,Convert.ToHexString frame.Raw)
+    let unrelated = "COM1 TX "+wrap blockA+" | COM2 RX "+wrap blockB
+    Assert.Empty((analyze ReadIec.wrapper unrelated).Reassembled)
+    let same = "com1 TX "+wrap blockA+"\nCOM1 RX "+wrap blockB
+    Assert.Single((analyze ReadIec.wrapper same).Reassembled) |> ignore
+    let h = link getB
+    let shared = analyze ReadIec.hdlc ("RX "+h+h[2..])
+    Assert.Equal(2,shared.Frames.Length)
+    for frame in shared.Frames do Assert.Equal(h,Convert.ToHexString frame.Raw)
+
+[<Fact>]
+let SupersededWrite () =
+    let text = [SetTests.first;MeterInterop.set;SetTests.more;SetTests.last] |> List.map wrap |> String.concat ""
+    Assert.Empty((analyze ReadIec.wrapper text).Reassembled)
