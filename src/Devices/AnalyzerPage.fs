@@ -48,6 +48,8 @@ type private AnalyzerPage(registry:IParserRegistry) =
     let body = StackPanel(Spacing=8.)
     let directory = StackPanel(Spacing=6.)
     let optionPanel = WrapPanel()
+    let optionsView = Expander(Header="解析选项",Content=optionPanel,HorizontalAlignment=HorizontalAlignment.Stretch)
+    let mutable applyOptions = ignore
     let mutable edits : (string * TextBox) list = []
     let mutable parsers : (string*ProtocolParser)[] = [||]
     let mutable job : CancellationTokenSource option = None
@@ -77,9 +79,17 @@ type private AnalyzerPage(registry:IParserRegistry) =
                     box.PropertyChanged.Add(fun e -> if e.Property=TextBox.TextProperty then invalidate(); clear())
                     optionPanel.Children.Add(row [label spec.Label;box])
                     yield spec.OptionKey,box ]
-        optionPanel.IsVisible <- not edits.IsEmpty
+        let secure = selected() |> Option.exists (fun p -> p.Id="iec46" || p.Id="iec47")
+        optionsView.IsVisible <- not edits.IsEmpty
+        optionsView.IsExpanded <- not secure
+        optionsView.Header <- if secure then "受保护报文（Suite 0） · 临时测试参数" else "解析选项"
         if not edits.IsEmpty then
-            optionPanel.Children.Add(button "清除参数" (fun () -> for _,box in edits do box.Text <- ""))
+            if secure then
+                optionPanel.Children.Add(label "发送方标题填 16 位十六进制数，两把密钥各 32 位。仅用于当前报文，不读取或保存设备凭据。")
+                optionPanel.Children.Add(button "应用并验证" (fun () -> applyOptions()))
+            optionPanel.Children.Add(button "清除临时参数" (fun () ->
+                for _,box in edits do box.Text <- ""
+                if not (String.IsNullOrWhiteSpace input.Text) then applyOptions()))
     let locate (frame:LocatedFrame) start size =
         let first,last = frame.Range start size
         input.Focus() |> ignore
@@ -216,7 +226,7 @@ type private AnalyzerPage(registry:IParserRegistry) =
         let run = button "解析" parse |> accent
         let reset = button "清空输入" (fun () -> input.Text <- ""; invalidate(); clear())
         let controls = WorkspaceUi.commandLine (row [reset;count]) (row [label "Ctrl+Enter";run])
-        let card = stack [row [label "解析协议";picker];input;optionPanel;controls]
+        let card = stack [row [label "解析协议";picker];input;optionsView;controls]
         let page = stack [
             row [WorkspaceUi.title "协议解析";label "离线解析 · 不连接设备"]
             WorkspaceUi.surface card
@@ -224,9 +234,13 @@ type private AnalyzerPage(registry:IParserRegistry) =
             Expander(Header="解析器与插件",Content=directory,HorizontalAlignment=HorizontalAlignment.Stretch)]
         ScrollViewer(Content=page,Padding=Thickness(12.))
     do
+        applyOptions <- parse
         input.PropertyChanged.Add(fun e ->
             if e.Property=TextBox.TextProperty then
                 invalidate()
+                if edits |> List.exists (fun (_,box) -> box.PasswordChar='●' && not (String.IsNullOrEmpty box.Text)) then
+                    for _,box in edits do box.Text <- ""
+                    clear()
                 let bytes,error = Analysis.scan (string input.Text)
                 let hint = error |> Option.map snd |> Option.defaultValue "支持空格、制表符与换行"
                 count.Text <- $"{bytes.Length} 字节 · {hint}")

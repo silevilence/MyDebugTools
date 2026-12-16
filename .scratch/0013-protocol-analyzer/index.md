@@ -1,6 +1,6 @@
 # 协议解析进度与验收清单
 
-2026-12-15 已整理[功能需求](spec.md)并拆分为 10 个实现任务。已通过 09 定向检查，统一验收待执行。
+2026-12-15 已整理[功能需求](spec.md)并拆分为 10 个实现任务。已通过 10 定向检查，统一验收待执行。
 
 2026-12-16 已完成 UI/UX 原型 [prototype.html](prototype.html)：单文件、无解析器实现，全部帧与结果为固定演示数据（校验字节按真实算法预生成），覆盖全部用户故事的界面与交互。实现界面时以它为基准。
 
@@ -9,7 +9,7 @@
 - [x] 记录独立工具、通用解析扩展、645 字段列表、IEC 逐帧 XML 及协议复用范围。
 - [x] 1. 从工具入口离线解析单帧和连续多帧，支持原文定位、错误诊断和复制。
 - [x] 2. 复用 [0011](../0011-electric-meter/spec.md) 的 DL/T 645-2007 规则，按帧域、数据和说明展示双向报文。
-- [ ] 3. 复用 [0012](../0012-iec62056-meter/spec.md) 的 HDLC、Wrapper 和公共应用层，逐帧输出 XML。
+- [x] 3. 复用 [0012](../0012-iec62056-meter/spec.md) 的 HDLC、Wrapper 和公共应用层，逐帧输出 XML。
 - [x] 4. 通过有版本的协议解析扩展点接入第三方协议。
 - [ ] 5. 验证与模拟电表解码一致，且离线分析不产生副作用。
 
@@ -28,7 +28,7 @@
 | [x] [07 查看 HDLC 分段和应用层分块并核对重组来源](issues/07-segments-blocks.md) | [06](issues/06-hdlc-xml.md)、[0012/03](../0012-iec62056-meter/issues/03-obis-directory.md) | 1–3、5、6、8 |
 | [x] [08 解析 SET、ACTION 及错误应答并验证不会改表](issues/08-set-action.md) | [06](issues/06-hdlc-xml.md)、[0012/07](../0012-iec62056-meter/issues/07-register-actions.md)、[0012/08](../0012-iec62056-meter/issues/08-meter-clock.md) | 2、3、5、6、8 |
 | [x] [09 解析 LLS、HLS 认证交互和加密帧的可见字段](issues/09-authentication.md) | [06](issues/06-hdlc-xml.md)、[0012/10](../0012-iec62056-meter/issues/10-hls-gmac.md) | 2、5–8 |
-| [10 用临时测试密钥验证并解读 Suite 0 加密报文](issues/10-suite0-decode.md) | [08](issues/08-set-action.md)、[09](issues/09-authentication.md)、[0012/11](../0012-iec62056-meter/issues/11-suite0.md) | 2、5–8 |
+| [x] [10 用临时测试密钥验证并解读 Suite 0 加密报文](issues/10-suite0-decode.md) | [08](issues/08-set-action.md)、[09](issues/09-authentication.md)、[0012/11](../0012-iec62056-meter/issues/11-suite0.md) | 2、5–8 |
 
 ## 验收清单
 

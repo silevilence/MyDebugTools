@@ -241,3 +241,34 @@ let Authentication () =
             Assert.Equal(ParseStatus.Partial,protectedFrame.Result.Status)
             let outer = protectedFrame.Result.Xml.Value
             for token in ["SecurityControl";"Counter";"Ciphertext";"缺少";"认证标签"] do Assert.Contains(token,outer)
+
+[<Fact>]
+let Suite0 () =
+    let block,auth = "00112233445566778899AABBCCDDEEFF","102132435465768798A9BACBDCEDFE0F"
+    let title = "4D53542D54455354"
+    let options = Map.ofList ["title",title;"block",block;"auth",auth]
+    let meter = {Access.guest with Responder=title;BlockKey=Access.protect (Wire.hex block);AuthKey=Access.protect (Wire.hex auth)}
+    for parser,pack in modes do
+        let decode config bytes =
+            let report = Analysis.run parser config CancellationToken.None (pack (Convert.ToHexString(bytes:byte[])))
+            let frame = Assert.Single report.Frames
+            let text = frame.Result.Xml.Value
+            Assert.DoesNotContain(block,text)
+            Assert.DoesNotContain(auth,text)
+            text
+        for p,token in [getB,"GetRequest";MeterInterop.set,"SetRequest";MeterInterop.reset,"ActionRequest"
+                        "C401C10005000004D2","GetResponse";"C501C100","SetResponse";"C701C10000","ActionResponse"] do
+            let bytes = Wire.hex p
+            let packet = Gcm.protect meter (bytes[0]+8uy) 7u bytes
+            let good = decode options packet
+            Assert.Contains("Decrypted",good)
+            Assert.Contains(token,good)
+            Assert.Equal(good,decode options packet)
+            for bad in [Map.empty;options.Add("block","abc");options.Add("title",String('0',16))
+                        options.Add("auth",String('0',32));options.Add("block",String('0',32))] do
+                let text = decode bad packet
+                Assert.DoesNotContain("Decrypted",text)
+                Assert.DoesNotContain(token,text)
+            Assert.DoesNotContain("Decrypted",decode options packet[..packet.Length-2])
+            packet[packet.Length-1] <- packet[packet.Length-1] ^^^ 1uy
+            Assert.Contains("校验失败",decode options packet)

@@ -94,7 +94,12 @@ module internal ApplicationXml =
 
     let protectedTags = [0x21uy;0x28uy;0xC8uy;0xC9uy;0xCBuy;0xCCuy;0xCDuy;0xCFuy]
 
-    let protection parent offset (packet:byte[]) =
+    let suiteOptions =
+        [{OptionKey="title";Label="系统标题（发送方）";Secret=false}
+         {OptionKey="block";Label="全局加密密钥";Secret=true}
+         {OptionKey="auth";Label="认证密钥";Secret=true}]
+
+    let protection options decode parent offset (packet:byte[]) =
         let body = Gcm.envelope packet
         let pos = offset+packet.Length-body.Length
         field parent "SecurityControl" pos 1 (hexByte body[0])
@@ -106,9 +111,32 @@ module internal ApplicationXml =
             check (body.Length>=18) "Suite 0 密文或认证标签不完整"
             field parent "Ciphertext" (pos+5) (body.Length-17) (Convert.ToHexString body[5..body.Length-13])
             field parent "AuthenticationTag" (pos+body.Length-12) 12 (Convert.ToHexString body[body.Length-12..])
-            attr parent "Incomplete" "Suite 0 缺少系统标题、加密密钥或认证密钥，认证标签未验证"
+            let parameters =
+                suiteOptions |> List.map (fun spec ->
+                    let n = if spec.OptionKey="title" then 8 else 16
+                    let text = Map.tryFind spec.OptionKey options |> Option.defaultValue "" |> _.Trim()
+                    if text="" then Error ("缺少"+spec.Label)
+                    elif not (Access.validHex n text) then Error $"{spec.Label} 需要 {n*2} 位十六进制数"
+                    else Ok(hex text))
+            match parameters with
+            | [Ok title;Ok key;Ok auth] ->
+                try
+                    let _,plain = Gcm.openPacket title key auth packet
+                    let content = span (node "Decrypted") (pos+5) (body.Length-17)
+                    attr content "Source" "密文 · 认证标签校验通过"
+                    if packet[0]=0x21uy || packet[0]=0x28uy then
+                        field content (if plain[0]=1uy then "InitiateRequest" else "InitiateResponse") -1 0 (Convert.ToHexString plain)
+                    else content.Add(decode plain : XElement)
+                    parent.Add content
+                with
+                | :? Security.Cryptography.AuthenticationTagMismatchException ->
+                    attr parent "Failure" "完整性校验失败，请核对发送方系统标题、密钥和认证标签"
+                | _ -> attr parent "Failure" "保护报文服务类型或内层格式错误"
+            | _ ->
+                let errors = parameters |> List.choose (function Error msg -> Some msg | _ -> None)
+                attr parent "Incomplete" ("Suite 0 认证标签未验证 · "+String.concat "，" errors)
 
-    let association parent offset (data:byte[]) =
+    let association options parent offset (data:byte[]) =
         let outer = fields data
         check (outer.Count=1) "关联长度错误"
         let bytes = outer[data[0]]
@@ -161,8 +189,8 @@ module internal ApplicationXml =
                 let payload = (fields b)[4uy]
                 let inner = span (node name) pos size
                 if List.contains payload[0] protectedTags then
-                    protection inner (pos+size-payload.Length) payload
-                    attr parent "Incomplete" "关联内含受保护的协商数据"
+                    check (payload[0]=0x21uy || payload[0]=0x28uy) "未知的受保护协商数据"
+                    protection options (fun _ -> invalidOp "协商数据无效") inner (pos+size-payload.Length) payload
                 else inner.SetValue(Convert.ToHexString payload)
                 parent.Add inner
             else field parent name pos size (Convert.ToHexString b)
@@ -224,7 +252,7 @@ module internal ApplicationXml =
                     0xC1uy,"SetRequest";0xC5uy,"SetResponse";0xC3uy,"ActionRequest";0xC7uy,"ActionResponse"
                     0xC0uy,"GetRequest";0xC4uy,"GetResponse";0xD8uy,"ExceptionResponse"]
 
-    type Conversation() =
+    type Conversation(options) =
         let mutable pending = Map.empty<int*int*byte*byte,(int*string) option>
         let mutable blocks = Map.empty<int*int*byte*byte,ResizeArray<int*byte[]>>
         let mutable writeTargets = Map.empty<int*int*byte*byte,AttributeRequest.Attribute[]*bool>
@@ -302,10 +330,10 @@ module internal ApplicationXml =
             match tag with
             | t when List.contains t protectedTags ->
                 attr x "ServiceTag" (hexByte t)
-                protection x offset data
+                protection options (fun plain -> this.Decode number src dst Int32.MinValue plain |> fst) x offset data
             | 0x60uy | 0x61uy | 0x62uy | 0x63uy ->
                 this.Reset()
-                association x offset data
+                association options x offset data
             | 0xD8uy ->
                 exact data 3
                 field x "StateError" (offset+1) 1 data[1]
@@ -401,8 +429,10 @@ module internal ApplicationXml =
                 direction <- dir
                 summary <- app.Name.LocalName
                 payload.Add app
-                let incomplete = app.Attribute(XName.Get "Incomplete")
-                if not (isNull incomplete) then this.Issue ParseStatus.Partial pos data.Length incomplete.Value
+                for e in app.DescendantsAndSelf() do
+                    for name,state in ["Incomplete",ParseStatus.Partial;"Failure",ParseStatus.Error] do
+                        let diagnostic = e.Attribute(XName.Get name)
+                        if not (isNull diagnostic) then this.Issue state pos data.Length diagnostic.Value
                 if summary="Unknown" then this.Issue ParseStatus.Partial pos data.Length $"未知应用服务 {data[0]:X2}"
             with ex ->
                 conversation.Reset()

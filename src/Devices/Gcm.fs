@@ -40,13 +40,20 @@ module Gcm =
         if data.Length<5 then invalidOp "安全控制或调用计数器不完整。"
         data
 
-    let unprotect m (packet:byte[]) =
+    let openPacket (title:byte[]) (key:byte[]) (authKey:byte[]) (packet:byte[]) =
         let data = envelope packet
         if data.Length<18 || data[0]<>0x30uy then invalidOp "需要 Suite 0 加密和认证。"
-        use aes = cipher m
+        use aes = new AesGcm(key,12)
         let counter = count data
         let plain = Array.zeroCreate<byte> (data.Length-17)
-        aes.Decrypt(nonce m false counter,data[5..data.Length-13],data[data.Length-12..],plain,auth m 0x30uy)
-        let expected = if plain[0]=1uy then 0x21uy else plain[0]+8uy
+        aes.Decrypt(Array.append title data[1..4],data[5..data.Length-13],data[data.Length-12..],plain,Array.append [|data[0]|] authKey)
+        let expected =
+            match plain[0] with
+            | 1uy -> 0x21uy
+            | 8uy -> 0x28uy
+            | tag -> tag+8uy
         if expected<>packet[0] then invalidOp "服务类型不匹配。"
         counter,plain
+
+    let unprotect m packet =
+        openPacket (hex m.Caller) (Access.unlock m.BlockKey).Value (Access.unlock m.AuthKey).Value packet

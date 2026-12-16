@@ -5,8 +5,8 @@ open MyDebugTools.Devices.Meter
 open ApplicationXml
 
 module ReadIec =
-    let private beginWrapper _ =
-        let session = Conversation()
+    let private beginWrapper options =
+        let session = Conversation(options)
         fun (input:ParseInput) ->
             let rest = input.Bytes.Slice input.Offset
             match Wire.wrapperHeader rest with
@@ -25,7 +25,7 @@ module ReadIec =
                 else doc.Application session input.Number src dst 8 raw[8..]
                 doc.Finish()
 
-    let wrapper = Analysis.definition "iec47" "IEC 62056-47（Wrapper）" true beginWrapper
+    let wrapper = {Analysis.definition "iec47" "IEC 62056-47（Wrapper）" true beginWrapper with Options=suiteOptions}
 
     let private controlType c =
         match c &&& 0xEF with
@@ -38,8 +38,8 @@ module ReadIec =
         | n when n &&& 3=1 -> [|"RR";"RNR";"REJ";"SREJ"|][(n >>> 2) &&& 3]
         | _ -> "U"
 
-    let private beginHdlc _ =
-        let session = Conversation()
+    let private beginHdlc options =
+        let session = Conversation(options)
         let parts = ResizeArray<int*byte[]>()
         let mutable expected = None
         let reset () =
@@ -128,4 +128,4 @@ module ReadIec =
                     doc.Issue ParseStatus.Error 3 (n-6) e.Message
                 doc.Finish()
 
-    let hdlc = Analysis.definition "iec46" "IEC 62056-46（HDLC）" true beginHdlc
+    let hdlc = {Analysis.definition "iec46" "IEC 62056-46（HDLC）" true beginHdlc with Options=suiteOptions}
