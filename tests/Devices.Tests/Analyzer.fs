@@ -146,3 +146,22 @@ let Wrapper () =
     Assert.Equal(ParseStatus.Partial,result.Frames[3].Result.Status)
     Assert.Contains("Wrapper",result.Frames[2].Result.Xml.Value)
     xml result.Frames[4] |> ignore
+
+let link p = MeterInterop.hdlc 0x32 ("E6E600"+p) |> Convert.ToHexString
+[<Fact>]
+let Hdlc () =
+    let sampleB = "7EA0190321326FD8E6E600C001C1000100002A0000FF020012807E"
+    let parser = ReadIec.hdlc
+    checkB parser sampleB
+    let decode = single parser
+    let doc = xml (decode sampleB)
+    for value in ["6F D8";"12 80";"25";"LLC"] do Assert.Contains(value,doc)
+    for ctrl,name in [0x93,"SNRM";0x73,"UA";0x53,"DISC";0x11,"RR"] do
+        let result = MeterInterop.hdlc ctrl "" |> Convert.ToHexString |> decode |> xml
+        Assert.Contains(name,result)
+        Assert.DoesNotContain("LLC",result)
+    for bad in [sampleB.Replace("6FD8","6FD7");sampleB.Replace("1280","1281")] do
+        let r = (decode bad).Result
+        Assert.Equal(ParseStatus.Error,r.Status)
+        Assert.DoesNotContain("GetRequestNormal",r.Xml.Value)
+    Assert.Equal(ParseStatus.Incomplete,(decode sampleB[..19]).Result.Status)

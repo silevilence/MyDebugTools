@@ -14,6 +14,34 @@ module Hdlc =
                 crc <- (crc >>> 1) ^^^ (if crc &&& 1=0 then 0 else 0x8408)
         word (crc ^^^ 65535) |> Array.rev
 
+    let frameLength (input:ReadOnlyMemory<byte>) =
+        let b = input.Span
+        if b[0]<>126uy || (b.Length>=2 && b[1] &&& 0xF0uy<>0xA0uy) then ValueSome 0
+        elif b.Length<3 then ValueNone
+        else ValueSome (int (b[1] &&& 7uy)*256+int b[2]+2)
+
+    type Header = {
+        Source:int; Destination:int; SourceAt:int; ControlAt:int
+        Info:byte[]; Hcs:byte[]; Fcs:byte[]; Segmented:bool
+    }
+    let header (raw:byte[]) =
+        let n = raw.Length
+        let address start =
+            let mutable pos,value = start,0
+            while pos=start || raw[pos-1] &&& 1uy=0uy do
+                if pos-start=4 || pos>=n-4 then invalidOp "HDLC 地址不完整"
+                value <- value*128+int raw[pos]/2
+                pos <- pos+1
+            if pos-start=3 then invalidOp "HDLC 地址长度应为 1、2 或 4"
+            value,pos
+        let dst,s = address 3
+        let src,c = address s
+        let hasInfo = n>c+4
+        if hasInfo && n<c+7 then invalidOp "HDLC 信息域长度错误"
+        {Source=src;Destination=dst;SourceAt=s;ControlAt=c;Segmented=raw[1] &&& 8uy<>0uy
+         Info=(if hasInfo then raw[c+3..n-4] else [||])
+         Hcs=(if hasInfo then fcs raw[1..c] else [||]);Fcs=fcs raw[1..n-4]}
+
     let private frame addresses control segmented (info:byte[]) =
         let extra = if info.Length=0 then 0 else info.Length+2
         let format = (if segmented then 0xA800 else 0xA000) + Array.length addresses+5+extra
@@ -92,21 +120,16 @@ module Hdlc =
         let links = Dictionary<string*int,Link>()
         let receive source (raw:byte[]) =
             let n = raw.Length
-            if fcs raw[1..n-4]<>raw[n-3..n-2] then None
+            let h = header raw
+            if h.Fcs<>raw[n-3..n-2] then None
             else
-                let mutable pos,address = 3,0
-                while pos=3 || (pos<7 && raw[pos-1] &&& 1uy=0uy) do
-                    address <- address*128 + int raw[pos]/2
-                    pos <- pos+1
-                let client = int raw[pos]/2
-                let c = raw[pos+1]
+                let pos,client = h.SourceAt,h.Source
+                let c = raw[h.ControlAt]
                 let key = source,client
-                let hasInfo = n>pos+5
-                if (pos=6 || raw[pos-1] &&& 1uy=0uy || raw[pos] &&& 1uy=0uy ||
-                    client=0 || address<>meter.Options.Iec.Address || n<pos+5 ||
-                    (hasInfo && raw[pos+2..pos+3]<>fcs raw[1..pos+1])) then None
+                if h.ControlAt<>pos+1 || client=0 || h.Destination<>meter.Options.Iec.Address ||
+                   (h.Hcs.Length>0 && raw[pos+2..pos+3]<>h.Hcs) then None
                 else
-                    let info = if hasInfo then raw[pos+4..n-4] else [||]
+                    let info = h.Info
                     let addresses = Array.append [|raw[pos]|] raw[3..pos-1]
                     if c=0x93uy then
                         let link = Link(session client)
@@ -122,10 +145,9 @@ module Hdlc =
                         | _ -> None
         member _.Probe source _ (input:ReadOnlyMemory<byte>) =
             let b = input.Span
-            if b[0]<>126uy || (b.Length>=2 && b[1] &&& 0xF0uy<>0xA0uy) then MeterFrame.Unrecognized
-            elif b.Length<3 then MeterFrame.Incomplete
-            else
-                let n = int (b[1] &&& 7uy)*256+int b[2]+2
+            match frameLength input with
+            | ValueNone -> MeterFrame.Incomplete
+            | ValueSome n ->
                 if n<9 then MeterFrame.Unrecognized
                 elif b.Length<n then MeterFrame.Incomplete
                 elif b[n-1]<>126uy then MeterFrame.Unrecognized

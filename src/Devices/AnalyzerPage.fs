@@ -257,6 +257,7 @@ type AnalyzerPlugin() =
             let changed () = if page.IsValueCreated then page.Value.Reload()
             parsers.Publish(AnalyzerPoint.Page,AnalyzerPoint.Parsers,AnalyzerPoint.Version,changed)
             parsers.Register Read645.parser
+            parsers.Register ReadIec.hdlc
             parsers.Register ReadIec.wrapper
             reg.Own { new IDisposable with member _.Dispose() = if page.IsValueCreated then page.Value.Cancel() }
             PageDocumentation.describe reg AnalyzerPoint.Page "离线拆分报文并查看字段列表和逐帧 XML"
